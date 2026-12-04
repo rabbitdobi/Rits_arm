@@ -5,6 +5,8 @@ import cv2
 import numpy as np
 
 COLORS={'Right':(110,245,110),'Left':(255,190,90)}
+# Teleoperation follows the right arm only; the left arm is still recorded, just not drawn.
+SHOWN_SIDES=('Right',)
 
 
 def draw_retarget_status(image, preview):
@@ -31,8 +33,8 @@ def pixel(point,width,height):
 
 def skeleton(image,frame,labels=False,muted=False):
     h,w=image.shape[:2]
-    for side,color in COLORS.items():
-        color=(95,100,95) if muted else color
+    for side in SHOWN_SIDES:
+        color=(95,100,95) if muted else COLORS[side]
         names=[side+'_'+j for j in ('Shoulder','Elbow','Wrist')]
         for a,b in zip(names,names[1:]):
             p,q=frame['points'][a],frame['points'][b]
@@ -88,7 +90,7 @@ def draw_human_arm_depth(image,frame,show_stabilized=True):
     else:
         availability='Right depth availability: warming up'
     label(availability+' | RAW XYZ metres',47,size=.43)
-    for side,start in (('Right',75),('Left',220)):
+    for side,start in zip(SHOWN_SIDES,(75,220)):
         arm=frame['arms'][side]
         valid=sum(frame['points'][side+'_'+j]['valid'] for j in ('Shoulder','Elbow','Wrist'))
         label(f'{side} arm: sensor depth {valid}/3   Joint       X         Y         Z',start,COLORS[side],.43)

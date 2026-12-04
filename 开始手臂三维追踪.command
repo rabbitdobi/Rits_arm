@@ -14,7 +14,7 @@ mkdir -p mediapipe/VincentMediapipe/output
 print 'HUMAN ARM TRACKING: shoulders, elbows and wrists, not robot target positions.'
 print 'Keep your shoulders and entire arm inside the camera view; step back if needed.'
 print 'Start roughly 1-1.5 metres away and slowly bend/straighten your RIGHT elbow.'
-print 'Green = anatomical right arm. Blue = left arm. Preview is mirrored.'
+print 'Green = anatomical right arm (left arm is recorded but not drawn). Preview is mirrored.'
 print 'Keep wrists inside the grey guide; move BACK if the yellow hint says near edge.'
 print '[hand] marks an assisted wrist location; depth is still read from this frame.'
 print 'Sensor XYZ is in metres. Missing depth stays --; no calibration keys required.'
