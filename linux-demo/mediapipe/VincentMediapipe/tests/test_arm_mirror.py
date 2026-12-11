@@ -174,6 +174,19 @@ class ArmMirrorTests(unittest.TestCase):
             last = state[1]
         self.assertGreater(state[1], 2048)
 
+    def test_prelocked_countdown_then_engages_without_enable(self):
+        bus, state = make_bus()
+        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
+        c = mirror(bus, limits, joints=(3,), goal=dict(state), countdown=5.0)
+        t = drive(c, [arm_frame(90)] * 3, key_at=0)   # G pressed
+        self.assertFalse(c.active)
+        self.assertIn("Starting", c.status)
+        t = drive(c, [arm_frame(90)] * 110, start_t=t)  # 5.5 s of steady arm
+        self.assertTrue(c.active)
+        bus.enable.assert_not_called()
+        drive(c, [arm_frame(110)] * 60, start_t=t)
+        self.assertGreater(state[3], 2048 + 150)
+
 
 if __name__ == "__main__":
     unittest.main()

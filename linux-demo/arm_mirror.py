@@ -24,6 +24,8 @@ DEADBAND_DEG = 1.5
 SMOOTHING = 0.35        # exponential smoothing weight for new angle samples
 MIN_YAW_REACH_M = 0.08  # horizontal reach below which yaw is undefined (arm hanging down)
 NAMES = ("base", "shoulder", "elbow", "wrist")
+COUNTDOWN = 5.0         # seconds after G before engaging, so one person can walk into place
+ENGAGE_WINDOW = 10.0    # after the countdown, how long to wait for a steady arm
 
 
 def _vec(point):
@@ -102,7 +104,7 @@ class MirrorControl:
 
     def __init__(self, bus, limits, joints=(1, 2, 3, 4), signs=(1, 1, 1, 1),
                  gains=(1, 1, 1, 1), range_deg=30.0, speed_deg=20.0, set_speed=None,
-                 clock=None):
+                 clock=None, goal=None, countdown=0.0):
         import time
         self.clock = clock or time.perf_counter
         self.bus, self.limits = bus, limits
@@ -114,14 +116,17 @@ class MirrorControl:
         self.tolerance = self.max_step + 30
         self.set_speed = set_speed
         self.active = False
-        self.goal = self.anchor = self.zero = None
+        self.goal = dict(goal) if goal is not None else None  # torque already on if given
+        self.anchor = self.zero = None
+        self.countdown, self.armed_at = countdown, None
         self.smoothed, self.fresh = {}, set()
         self.history = []
         self.last_frame = self.last_send = self.last_valid = self.last_number = None
-        self.status = "PAUSED | match the arm's pose, hold still, press G"
+        self.status = "READY | press G, then stand in place and hold still"
 
     def pause(self, reason):
         self.active = False
+        self.armed_at = None
         self.history.clear()
         self.status = f"PAUSED: {reason} | G to re-engage"
 
@@ -175,7 +180,8 @@ class MirrorControl:
             if self.active and captured - self.last_valid > HOLD_INVALID:
                 self.pause("right arm lost: keep shoulder, elbow, wrist in view")
             elif not self.active:
-                self.status = "PAUSED: right arm not tracked | step back, show the whole arm"
+                self.status = ("Waiting for your whole right arm in view..." if self.armed_at is not None
+                               else "PAUSED: right arm not tracked | step back, show the whole arm")
             self.fresh = set()
             return
         if self.active and captured - self.last_valid > HOLD_INVALID:
@@ -194,6 +200,16 @@ class MirrorControl:
         self._smooth(angles)
 
         if key in (ord("g"), ord("G")) and not self.active:
+            self.armed_at = self.clock() + self.countdown
+        if self.armed_at is not None and not self.active:
+            left = self.armed_at - self.clock()
+            if left > 0:
+                self.status = f"Starting in {left:.0f} s: stand in place, show the whole right arm"
+                return
+            if -left > ENGAGE_WINDOW:
+                self.armed_at = None
+                self.status = "PAUSED: arm never held still | press G to try again"
+                return
             span = self.history[-1][0] - self.history[0][0]
             used = [n for m, n in zip((1, 2, 3, 4), NAMES) if m in self.joints]
             steady = len(self.history) >= 6 and span >= .2 and all(
@@ -201,8 +217,9 @@ class MirrorControl:
                 and max(h[n] for _, h in self.history) - min(h[n] for _, h in self.history) < 6
                 for n in used if n in ("shoulder", "elbow"))
             if not steady:
-                self.status = "PAUSED: hold your arm still, then press G"
+                self.status = "Hold your right arm still to start..."
                 return
+            self.armed_at = None
             positions = self.bus.positions()
             if self.goal is None:
                 self.goal = self.bus.enable(positions, self.limits)

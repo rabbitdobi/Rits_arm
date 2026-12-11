@@ -310,14 +310,19 @@ def run_mirror(bus, limits, args, stack):
     print("Mirror mode: stand ~1.5 m from the D455 so shoulder, elbow, wrist and hand are in view.\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
           f"+-{args.range_deg:g} deg from the G pose, <= {args.speed_deg:g} deg/s.")
-    if input("Clear the arm's path, support it until torque is on, keep the power cutoff ready. Type MOVE: ") != "MOVE":
+    if input("Clear the arm's path and keep the power cutoff ready. Type MOVE: ") != "MOVE":
         return 0
     stack.callback(report_hold, bus, args.arm_port)
+    input("Hold the arm still in a raised start pose. Press Enter to lock the motors there: ")
+    goal = bus.enable(bus.positions(), limits)
+    set_speed()
+    print("Motors locked; you can let go. In the preview window press G, then walk into place:\n"
+          "mirroring starts once your right arm is tracked and still, 5 s after G.")
     sys.path.insert(0, str(VISION))
     from main import parse_args, run
 
     live = MirrorControl(bus, limits, args.joints, args.signs, args.gains,
-                         args.range_deg, args.speed_deg, set_speed)
+                         args.range_deg, args.speed_deg, set_speed, goal=goal, countdown=5.0)
     run(parse_args(["--realsense", "--no-trails", "--arm-tracking"]), live=live)
     return 0
 

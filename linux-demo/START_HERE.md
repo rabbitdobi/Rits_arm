@@ -31,7 +31,8 @@ cd ~/Rits_arm_linux && git pull --ff-only && cd linux-demo && chmod +x demo.sh
 | Palm bent up/down from the forearm | 004 wrist pitch |
 
 1. Stand about 1.5 m from the D455 so your right shoulder, elbow, wrist and hand are all in the picture. Leave the robot in a raised pose with room to move.
-2. Run `./demo.sh mirror --joints 3` first: only the elbow moves. Type `MOVE`, click the preview window, hold your arm still and press **G**. The pose you hold at G and the robot's pose at G are matched as the zero point.
+2. Run `./demo.sh mirror --joints 3` first: only the elbow moves. Type `MOVE`. Hold the arm still in a raised pose with one hand and press Enter with the other: the motors lock there and you can let go.
+   In the preview window press **G**, walk into place and hold your arm still. After a 5 s countdown, mirroring starts from the pose you are holding; that pose and the robot's pose become the zero point.
 3. Bend your elbow slowly. If the robot bends the wrong way, quit and add `--signs 1,1,-1,1` (one value per motor 1–4; -1 reverses that motor).
 4. Repeat with `--joints 2`, `--joints 1` and `--joints 4`, then use all four, e.g. `./demo.sh mirror --signs -1,1,-1,1`.
 
