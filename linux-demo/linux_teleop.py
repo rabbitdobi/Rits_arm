@@ -207,11 +207,31 @@ def arguments():
         sub.add_argument("--arm-port", required=True)
         if name == "teach":
             sub.add_argument("--calibration", type=Path, required=True)
+    mirror = commands.add_parser("mirror", help="Copy right-arm joint angles to the arm; no teaching")
+    mirror.add_argument("--arm-port", required=True)
+    mirror.add_argument("--joints", default="1,2,3,4", help="Motor IDs to move, e.g. 1 or 1,2 (others hold)")
+    mirror.add_argument("--signs", default="1,1,1,1", help="Direction per ID 1-4: 1 or -1")
+    mirror.add_argument("--gains", default="1,1,1,1", help="Robot degrees per human degree, per ID 1-4")
+    mirror.add_argument("--range-deg", type=float, default=30.0, help="Max travel each way from the G pose")
+    mirror.add_argument("--speed-deg", type=float, default=20.0, help="Max joint speed in degrees per second")
     run = commands.add_parser("run")
     run.add_argument("--arm-port")
     run.add_argument("--calibration", type=Path)
     run.add_argument("--hand-port")
     args = parser.parse_args()
+    if args.command == "mirror":
+        try:
+            args.joints = tuple(int(v) for v in args.joints.split(","))
+            args.signs = tuple(int(v) for v in args.signs.split(","))
+            args.gains = tuple(float(v) for v in args.gains.split(","))
+        except ValueError:
+            parser.error("--joints, --signs and --gains take comma-separated numbers")
+        if not set(args.joints) <= set(JOINTS) or len(args.signs) != 4 or len(args.gains) != 4:
+            parser.error("--joints uses IDs 1-4; --signs and --gains need four values")
+        if any(v not in (1, -1) for v in args.signs) or any(not 0 < g <= 2 for g in args.gains):
+            parser.error("--signs must be 1 or -1; --gains must be in (0, 2]")
+        if not 0 < args.range_deg <= 90 or not 5 <= args.speed_deg <= 45:
+            parser.error("--range-deg must be in (0, 90] and --speed-deg in [5, 45]")
     if args.command == "run":
         if not (args.arm_port or args.hand_port) or bool(args.arm_port) != bool(args.calibration):
             parser.error("run needs --hand-port and/or --arm-port with --calibration")
@@ -234,6 +254,8 @@ def main():
             if args.command == "teach":
                 teach(bus, limits, args.calibration)
                 return 0
+            if args.command == "mirror":
+                return run_mirror(bus, limits, args, stack)
             if args.command == "release":
                 if input("Physically support the arm against gravity. Type RELEASE: ") == "RELEASE":
                     bus.release()
@@ -269,6 +291,34 @@ def main():
     except (RuntimeError, OSError, ValueError, EOFError, ImportError) as exc:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 1
+    return 0
+
+
+def run_mirror(bus, limits, args, stack):
+    from arm_mirror import MirrorControl
+    from xm430_arm_demo import PROFILE_ACCELERATION, PROFILE_VELOCITY
+
+    def set_speed():
+        # Profile velocity unit is 0.229 rpm (1.374 deg/s). This hardware cap also bounds any
+        # goal that jumps after a dropped broadcast; 20% headroom over the software step rate.
+        velocity = max(4, min(60, round(1.2 * args.speed_deg / 1.374)))
+        for motor in JOINTS:
+            bus.write(motor, PROFILE_VELOCITY, velocity, 4)
+            bus.write(motor, PROFILE_ACCELERATION, 5, 4)
+
+    bus.capture(limits)  # torque must be off and the arm still before we start
+    print("Mirror mode: stand ~1.5 m from the D455 so shoulder, elbow, wrist and hand are in view.\n"
+          f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
+          f"+-{args.range_deg:g} deg from the G pose, <= {args.speed_deg:g} deg/s.")
+    if input("Clear the arm's path, support it until torque is on, keep the power cutoff ready. Type MOVE: ") != "MOVE":
+        return 0
+    stack.callback(report_hold, bus, args.arm_port)
+    sys.path.insert(0, str(VISION))
+    from main import parse_args, run
+
+    live = MirrorControl(bus, limits, args.joints, args.signs, args.gains,
+                         args.range_deg, args.speed_deg, set_speed)
+    run(parse_args(["--realsense", "--no-trails", "--arm-tracking"]), live=live)
     return 0
 
 

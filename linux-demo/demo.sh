@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-word launcher for the Linux arm demo. Run from anywhere:
-#   ./demo.sh check | camera | teach | arm | hand | both | release
+#   ./demo.sh check | camera | teach | arm | mirror | hand | both | release
 # Override ports or the calibration file with ARM=..., HAND=..., CAL=... before the command.
 set -euo pipefail
 
@@ -76,6 +76,11 @@ case "${1:-help}" in
         echo "Using calibration $cal"
         python linux_teleop.py run --arm-port "$ARM" --calibration "$cal"
         ;;
+    mirror)
+        need_port "$ARM"
+        shift
+        python linux_teleop.py mirror --arm-port "$ARM" "$@"
+        ;;
     hand)
         need_port "$HAND"
         python linux_teleop.py run --hand-port "$HAND"
@@ -100,6 +105,8 @@ Usage: ./demo.sh <step>
   camera   D455 hand tracking preview (no motion)
   teach    record neutral + six 20 mm poses -> calibration/bench_<time>.json
   arm      live arm mapping with the newest calibration
+  mirror   copy your right arm's joint angles to the robot (no teach)
+           extra options pass through, e.g. ./demo.sh mirror --joints 1 --signs -1,1,1,1
   hand     Arduino five-finger output only
   both     arm + hand together
   release  turn off arm torque (support the arm first)

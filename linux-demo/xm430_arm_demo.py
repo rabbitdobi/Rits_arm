@@ -10,6 +10,7 @@ MODEL_NUMBER = 1020
 BAUDRATE = 1_000_000
 DRIVE_MODE = 10
 OPERATING_MODE = 11
+SECONDARY_ID = 12
 MAX_POSITION = 48
 MIN_POSITION = 52
 TORQUE_ENABLE = 64
@@ -94,6 +95,8 @@ class ArmBus:
                 raise DemoError(f"ID {motor:03}: needs Position Control, velocity-based profile and goal auto-torque off")
             if not 0 <= low < high <= 4095:
                 raise DemoError(f"ID {motor:03}: unexpected single-turn limits {low}..{high}")
+            if self.read(motor, SECONDARY_ID) <= 252:
+                raise DemoError(f"ID {motor:03}: Secondary ID is set; disable it (255) in Wizard")
         return limits
 
     def capture(self, limits):

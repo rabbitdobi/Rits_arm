@@ -16,9 +16,26 @@ cd ~/Rits_arm_linux && git pull --ff-only && cd linux-demo && chmod +x demo.sh
 | `./demo.sh camera` | D455 hand tracking preview; the arm does not move |
 | `./demo.sh teach` | Record the neutral pose and six 20 mm offsets to `calibration/bench_<time>.json` |
 | `./demo.sh arm` | Live arm mapping with the newest calibration |
+| `./demo.sh mirror` | Copy your right arm's joint angles to the robot; no teaching (see below) |
 | `./demo.sh hand` | Arduino five fingers only |
 | `./demo.sh both` | Arm and hand together |
 | `./demo.sh release` | Turn off arm torque; support the arm first |
+
+### Mirror mode: your arm drives the robot's joints
+
+| Your right arm | Robot motor |
+| --- | --- |
+| Shoulder→wrist swinging left/right | 001 base |
+| Upper arm raised/lowered | 002 shoulder |
+| Elbow bend | 003 elbow |
+| Palm bent up/down from the forearm | 004 wrist pitch |
+
+1. Stand about 1.5 m from the D455 so your right shoulder, elbow, wrist and hand are all in the picture. Leave the robot in a raised pose with room to move.
+2. Run `./demo.sh mirror --joints 3` first: only the elbow moves. Type `MOVE`, click the preview window, hold your arm still and press **G**. The pose you hold at G and the robot's pose at G are matched as the zero point.
+3. Bend your elbow slowly. If the robot bends the wrong way, quit and add `--signs 1,1,-1,1` (one value per motor 1–4; -1 reverses that motor).
+4. Repeat with `--joints 2`, `--joints 1` and `--joints 4`, then use all four, e.g. `./demo.sh mirror --signs -1,1,-1,1`.
+
+Each motor stays within ±30° of its pose at G and moves at most 20°/s (`--range-deg`, `--speed-deg`; `--gains 1,1,1,0.5` scales a joint). **S** pauses, **G** re-zeros and resumes, **Q** exits. Losing the arm for more than 0.35 s, a sudden tracking jump or a camera gap pauses the robot until you press **G**. After exiting, support the arm and run `./demo.sh release`.
 
 The script activates `.venv` itself and stops if DYNAMIXEL Wizard is still running. Defaults are `ARM=/dev/ttyUSB0` and `HAND=/dev/ttyACM0`; override them for one run, for example `HAND=/dev/ttyACM1 ./demo.sh hand`. Set `CAL=file.json` to use an older calibration. The sections below explain each step.
 
