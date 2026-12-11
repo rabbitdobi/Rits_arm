@@ -99,39 +99,42 @@ class ArmBus:
                 raise DemoError(f"ID {motor:03}: Secondary ID is set; disable it (255) in Wizard")
         return limits
 
-    def capture(self, limits):
+    def capture(self, limits, tolerance=START_TOLERANCE):
         if any(self.read(motor, TORQUE_ENABLE) for motor in JOINTS):
             raise DemoError("Torque must be off on all four motors during teaching")
         pose = self.positions()
         time.sleep(INTERVAL)
-        require_near(pose, self.positions(), START_TOLERANCE, "Hold the arm still while capturing")
+        require_near(pose, self.positions(), tolerance, "Hold the arm still while capturing")
         for motor, value in pose.items():
             low, high = limits[motor]
             if not low <= value <= high:
                 raise DemoError(f"ID {motor:03}: {value} is outside {low}..{high}; no wraparound is used")
         return pose
 
-    def enable(self, start, limits):
-        current = self.capture(limits)
-        require_near(start, current, START_TOLERANCE, "Return to pose A before enabling torque")
+    def enable(self, start, limits, tolerance=START_TOLERANCE):
+        """Turn torque on and hold the present pose. A larger tolerance suits a hand-held arm."""
+        current = self.capture(limits, tolerance)
+        require_near(start, current, tolerance, "Return to pose A before enabling torque")
         for motor in JOINTS:
             if self.read(motor, STATUS_RETURN_LEVEL) != 2:
                 raise DemoError(f"ID {motor:03}: status return level must acknowledge writes")
-        for motor, value in current.items():
+        for motor in JOINTS:
             self.write(motor, PROFILE_VELOCITY, 6, 4)
             self.write(motor, PROFILE_ACCELERATION, 1, 4)
+        # Re-read right before writing goals so a small hand drift is not mistaken for motion.
+        latest = self.positions()
+        require_near(current, latest, tolerance, "Arm moved before torque enable")
+        for motor, value in latest.items():
             self.write(motor, GOAL_POSITION, value, 4)
-        require_near(current, self.positions(), START_TOLERANCE, "Arm moved before torque enable")
         self.torque_may_be_on = True
         for motor in JOINTS:
             self.write(motor, TORQUE_ENABLE, 1)
-        require_near(current, self.positions(), START_TOLERANCE, "Arm moved when torque was enabled")
+        held = self.positions()
+        require_near(latest, held, tolerance, "Arm moved when torque was enabled")
         # Enabling torque can reload Goal Position from Present Position, which may have
         # sagged a few counts under gravity. Accept that, then hold where the arm is now.
         goals = {motor: self.read(motor, GOAL_POSITION, 4) for motor in JOINTS}
-        require_near(current, goals, START_TOLERANCE, "Starting goal changed during enable")
-        held = self.positions()
-        require_near(current, held, START_TOLERANCE, "Arm moved during enable")
+        require_near(latest, goals, tolerance, "Starting goal changed during enable")
         self.send_pose(held)
         return held
 

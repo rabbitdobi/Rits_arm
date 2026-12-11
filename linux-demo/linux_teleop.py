@@ -314,7 +314,8 @@ def run_mirror(bus, limits, args, stack):
         return 0
     stack.callback(report_hold, bus, args.arm_port)
     input("Hold the arm still in a raised start pose. Press Enter to lock the motors there: ")
-    goal = bus.enable(bus.positions(), limits)
+    # ~2 degrees: the operator is holding the arm by hand at this moment.
+    goal = bus.enable(bus.positions(), limits, tolerance=25)
     set_speed()
     print("Motors locked; you can let go. In the preview window press G, then walk into place:\n"
           "mirroring starts once your right arm is tracked and still, 5 s after G.")
