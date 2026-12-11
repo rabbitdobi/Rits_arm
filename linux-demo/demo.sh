@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# One-word launcher for the Linux arm demo. Run from anywhere:
+#   ./demo.sh check | camera | teach | arm | hand | both | release
+# Override ports or the calibration file with ARM=..., HAND=..., CAL=... before the command.
+set -euo pipefail
+
+cd "$(dirname "$0")"
+if [[ -f .venv/bin/activate ]]; then
+    # shellcheck disable=SC1091
+    source .venv/bin/activate
+elif [[ "${1:-}" != setup ]]; then
+    echo "No .venv here yet. Run first: ./demo.sh setup" >&2
+fi
+
+ARM="${ARM:-/dev/ttyUSB0}"
+HAND="${HAND:-/dev/ttyACM0}"
+CAL_DIR=calibration
+VISION=mediapipe/VincentMediapipe
+
+need_port() {
+    if [[ ! -e "$1" ]]; then
+        echo "Serial port $1 not found. Plug it in, or check with: ls -l /dev/serial/by-id/" >&2
+        exit 1
+    fi
+    if pgrep -fi "dynamixel.?wizard" >/dev/null 2>&1; then
+        echo "DYNAMIXEL Wizard is still running. Click Disconnect and close it first." >&2
+        exit 1
+    fi
+}
+
+latest_cal() {
+    if [[ -n "${CAL:-}" ]]; then
+        echo "$CAL"
+        return
+    fi
+    local newest
+    newest=$(ls -t "$CAL_DIR"/bench_*.json 2>/dev/null | head -n 1 || true)
+    if [[ -n "$newest" ]]; then
+        echo "$newest"
+    elif [[ -f bench.json ]]; then
+        echo bench.json
+    else
+        echo "No calibration yet. Run: ./demo.sh teach" >&2
+        exit 1
+    fi
+}
+
+case "${1:-help}" in
+    setup)
+        python3 -m venv .venv
+        source .venv/bin/activate
+        python -m pip install --upgrade pip
+        python -m pip install -r "$VISION/requirements.txt" pyrealsense2 dynamixel-sdk pyserial
+        python -c 'import cv2, mediapipe, pyrealsense2, dynamixel_sdk, serial; print("Imports OK")'
+        ;;
+    check)
+        need_port "$ARM"
+        python xm430_arm_demo.py --port "$ARM"
+        ;;
+    camera)
+        python "$VISION/main.py" --realsense --no-trails
+        ;;
+    probe)
+        python "$VISION/realsense_probe.py" --preview
+        ;;
+    teach)
+        need_port "$ARM"
+        mkdir -p "$CAL_DIR"
+        out="$CAL_DIR/bench_$(date +%Y%m%d_%H%M).json"
+        echo "Saving to $out"
+        python linux_teleop.py teach --arm-port "$ARM" --calibration "$out"
+        ;;
+    arm)
+        need_port "$ARM"
+        cal=$(latest_cal)
+        echo "Using calibration $cal"
+        python linux_teleop.py run --arm-port "$ARM" --calibration "$cal"
+        ;;
+    hand)
+        need_port "$HAND"
+        python linux_teleop.py run --hand-port "$HAND"
+        ;;
+    both)
+        need_port "$ARM"
+        need_port "$HAND"
+        cal=$(latest_cal)
+        echo "Using calibration $cal"
+        python linux_teleop.py run --arm-port "$ARM" --calibration "$cal" --hand-port "$HAND"
+        ;;
+    release)
+        need_port "$ARM"
+        python linux_teleop.py release --arm-port "$ARM"
+        ;;
+    *)
+        cat <<'EOF'
+Usage: ./demo.sh <step>
+  setup    create .venv and install dependencies (first time only)
+  check    read-only XM430 check (no motion)
+  probe    D455 color + depth preview
+  camera   D455 hand tracking preview (no motion)
+  teach    record neutral + six 20 mm poses -> calibration/bench_<time>.json
+  arm      live arm mapping with the newest calibration
+  hand     Arduino five-finger output only
+  both     arm + hand together
+  release  turn off arm torque (support the arm first)
+Defaults: ARM=/dev/ttyUSB0  HAND=/dev/ttyACM0  CAL=<newest calibration>
+Example:  HAND=/dev/ttyACM1 ./demo.sh both
+EOF
+        ;;
+esac

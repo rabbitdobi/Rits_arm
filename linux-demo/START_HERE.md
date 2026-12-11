@@ -1,5 +1,27 @@
 # Linux Demo Quick Start
 
+## Shortcut: `./demo.sh`
+
+Get the latest code, then run each step with one word from the `linux-demo` directory:
+
+```bash
+cd ~/Rits_arm_linux && git pull --ff-only && cd linux-demo && chmod +x demo.sh
+```
+
+| Command | What it does |
+| --- | --- |
+| `./demo.sh setup` | First time only: create `.venv` and install dependencies |
+| `./demo.sh check` | Read-only XM430 check; the arm does not move |
+| `./demo.sh probe` | D455 color and depth preview |
+| `./demo.sh camera` | D455 hand tracking preview; the arm does not move |
+| `./demo.sh teach` | Record the neutral pose and six 20 mm offsets to `calibration/bench_<time>.json` |
+| `./demo.sh arm` | Live arm mapping with the newest calibration |
+| `./demo.sh hand` | Arduino five fingers only |
+| `./demo.sh both` | Arm and hand together |
+| `./demo.sh release` | Turn off arm torque; support the arm first |
+
+The script activates `.venv` itself and stops if DYNAMIXEL Wizard is still running. Defaults are `ARM=/dev/ttyUSB0` and `HAND=/dev/ttyACM0`; override them for one run, for example `HAND=/dev/ttyACM1 ./demo.sh hand`. Set `CAL=file.json` to use an older calibration. The sections below explain each step.
+
 Run the live arm demo with [`linux_teleop.py run`](#5-run-the-arm-mapping). It uses the D455 to measure your palm position in 3D and maps changes in that position to the four Dynamixel joints using poses taught on the robot. The camera preview in Step 2 checks the D455 before the live test.
 
 ## 1. Get the demo code

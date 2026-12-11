@@ -27,3 +27,6 @@ logs/
 # Editor files
 .idea/
 .vscode/
+
+# Per-bench arm calibrations
+linux-demo/calibration/
