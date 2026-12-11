@@ -126,10 +126,14 @@ class ArmBus:
         for motor in JOINTS:
             self.write(motor, TORQUE_ENABLE, 1)
         require_near(current, self.positions(), START_TOLERANCE, "Arm moved when torque was enabled")
-        for motor, value in current.items():
-            if self.read(motor, GOAL_POSITION, 4) != value:
-                raise DemoError(f"ID {motor:03}: starting goal changed during enable")
-        return current
+        # Enabling torque can reload Goal Position from Present Position, which may have
+        # sagged a few counts under gravity. Accept that, then hold where the arm is now.
+        goals = {motor: self.read(motor, GOAL_POSITION, 4) for motor in JOINTS}
+        require_near(current, goals, START_TOLERANCE, "Starting goal changed during enable")
+        held = self.positions()
+        require_near(current, held, START_TOLERANCE, "Arm moved during enable")
+        self.send_pose(held)
+        return held
 
     def send_pose(self, pose):
         writer = self.sdk.GroupSyncWrite(self.port, self.packet, GOAL_POSITION, 4)
