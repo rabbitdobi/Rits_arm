@@ -195,11 +195,16 @@ class MirrorControl:
             return
         if self.history:
             previous = self.history[-1][1]
-            for name in NAMES:
+            used = [n for m, n in zip((1, 2, 3, 4), NAMES) if m in self.joints]
+            for name in used:  # joints that are not moving cannot cause a stop
                 if raw[name] is not None and previous[name] is not None:
                     change = wrap(raw[name] - previous[name]) if name == "base" else raw[name] - previous[name]
                     if abs(change) > MAX_JUMP_DEG:
-                        self.pause(f"{name} tracking jump")
+                        if self.active:
+                            self.pause(f"{name} tracking jump")
+                        else:  # not moving yet: just restart the steadiness wait
+                            self.history.clear()
+                            self.status = f"Hold your right arm still ({name} reading jumped)..."
                         return
         self.last_valid = captured
         self.history = (self.history + [(captured, raw)])[-10:]

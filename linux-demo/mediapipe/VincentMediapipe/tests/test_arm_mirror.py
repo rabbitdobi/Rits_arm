@@ -198,6 +198,14 @@ class ArmMirrorTests(unittest.TestCase):
         t = drive(c, [arm_frame(90)] * 20, start_t=t)  # then a steady arm appears
         self.assertTrue(c.active)
 
+    def test_unused_joint_jump_does_not_stop_or_disarm(self):
+        bus, state = make_bus()
+        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
+        c = mirror(bus, limits, joints=(3,), goal=dict(state), countdown=0.5, auto_start=True)
+        frames = [arm_frame(90, raise_deg=-30, yaw_deg=(60 if i % 2 else -10)) for i in range(40)]
+        drive(c, frames)  # base reading flips 70 deg every frame; elbow steady
+        self.assertTrue(c.active)
+
 
 if __name__ == "__main__":
     unittest.main()
