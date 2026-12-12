@@ -306,6 +306,15 @@ def run_mirror(bus, limits, args, stack):
             bus.write(motor, PROFILE_VELOCITY, velocity, 4)
             bus.write(motor, PROFILE_ACCELERATION, 5, 4)
 
+    if any(bus.read(motor, 64) for motor in JOINTS):  # TORQUE_ENABLE
+        raise DemoError("Motors are still locked from the last run. Support the arm, run "
+                        "./demo.sh release (type RELEASE), then start again")
+    # Check the camera before locking the motors, so a missing D455 never leaves them on.
+    import pyrealsense2 as rs
+    cameras = [d for d in rs.context().query_devices() if "D455" in d.get_info(rs.camera_info.name)]
+    if len(cameras) != 1:
+        raise DemoError(f"Found {len(cameras)} D455 cameras; need exactly 1. Replug it into a "
+                        "USB 3 port, close other camera programs, check with ./demo.sh probe")
     bus.capture(limits)  # torque must be off and the arm still before we start
     print("Mirror mode: stand ~1.5 m from the D455 so shoulder, elbow, wrist and hand are in view.\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
