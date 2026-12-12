@@ -75,6 +75,27 @@ time.sleep(5)
 print("Done. Now run: ./demo.sh probe")
 PY
         ;;
+    reboot-motors)
+        # Clears a multi-turn position count (e.g. the base turned past 0 by hand). Torque goes
+        # off: support the arm first.
+        need_port "$ARM"
+        read -r -p "Support the arm (torque turns off), then press Enter: " _
+        python - "$ARM" <<'PY'
+import sys, dynamixel_sdk
+from xm430_arm_demo import ArmBus
+bus = ArmBus(dynamixel_sdk, sys.argv[1])
+try:
+    bus.reboot_all()
+    positions = bus.positions()
+    print("Positions after reboot:", positions)
+    for motor, value in positions.items():
+        if value < 500 or value > 3600:
+            print(f"Note: ID {motor:03} sits near its 0/4095 mark ({value}); it can turn only a little "
+                  "one way. Turn it toward the middle by hand (about 2048) if you need more range.")
+finally:
+    bus.close()
+PY
+        ;;
     fast-usb)
         # ROBOTIS-recommended: cut the USB serial latency timer from 16 ms to 1 ms.
         # A udev rule keeps it after replugging or rebooting.
@@ -194,6 +215,7 @@ Usage: ./demo.sh <step>
   check    read-only XM430 check (no motion)
   probe    D455 color + depth preview
   reset-camera  restart a stuck D455 (no frames), then try probe again
+  reboot-motors  reset motor position counts (after "outside 0..4095"; torque turns off)
   fast-usb set the U2D2 USB latency to 1 ms (once per computer; needs password)
   camera   D455 hand tracking preview (no motion)
   teach    record neutral + six 20 mm poses -> calibration/bench_<time>.json

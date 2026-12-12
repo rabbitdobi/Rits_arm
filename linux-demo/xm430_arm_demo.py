@@ -73,7 +73,8 @@ class ArmBus:
         for motor in JOINTS:
             if self.read(motor, HARDWARE_ERROR):
                 raise DemoError(f"ID {motor:03} reports a hardware error")
-            readings[motor] = self.read(motor, PRESENT_POSITION, 4)
+            value = self.read(motor, PRESENT_POSITION, 4)
+            readings[motor] = value - (1 << 32) if value >= 1 << 31 else value  # signed
         return readings
 
     def fast_positions(self, error_check_s=1.0):
@@ -102,6 +103,12 @@ class ArmBus:
             value = self._sync_read.getData(motor, PRESENT_POSITION, 4)
             readings[motor] = value - (1 << 32) if value >= 1 << 31 else value
         return readings
+
+    def reboot_all(self):
+        """Reboot each motor: torque turns off and Present Position returns to 0..4095."""
+        for motor in JOINTS:
+            self.check(motor, "reboot", *self.packet.reboot(self.port, motor))
+        time.sleep(1.0)
 
     def inspect(self):
         limits = {}
@@ -135,7 +142,9 @@ class ArmBus:
         for motor, value in pose.items():
             low, high = limits[motor]
             if not low <= value <= high:
-                raise DemoError(f"ID {motor:03}: {value} is outside {low}..{high}; no wraparound is used")
+                raise DemoError(f"ID {motor:03} reads {value}, outside {low}..{high}: it was turned past its "
+                                "0/4095 mark while loose. Run ./demo.sh reboot-motors to reset the count, "
+                                "then start again")
         return pose
 
     def enable(self, start, limits, tolerance=START_TOLERANCE):
