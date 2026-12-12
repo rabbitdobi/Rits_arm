@@ -371,6 +371,8 @@ class MirrorControl:
         self.source, self.operator = {}, False
         self.fusion = Fusion()
         self.resync = False
+        self.catching_up = set()  # joints returning after a long gap: they move slowly
+        self.joint_good = {}      # last time each joint had a usable reading
         self.base = None          # base heading the robot follows (after band and freeze)
         self.base_steady_since = None
         self.elbow_prev = None
@@ -418,7 +420,9 @@ class MirrorControl:
         for n in NAMES:
             values = [a[n] for _, a in self.steady if a[n] is not None]
             if n in self.used and len(values) < len(self.steady):
-                return
+                if first:
+                    return       # the first start defines the mapping: every joint is needed
+                values = []      # resuming: this joint rejoins later, on its own
             if not values:
                 zero[n] = None
                 continue
@@ -444,7 +448,7 @@ class MirrorControl:
             # Resuming: keep the same correspondence (re-zeroing here used to shift it by
             # up to 47 deg and pin joints at their limit). The arm catches up slowly.
             for n in NAMES:
-                value = zero[n]
+                value = zero[n]  # None: not seen now; it rejoins (slowly) when it reappears
                 if value is not None and n == "base" and self.zero.get(n) is not None:
                     value = self.zero[n] + wrap(value - self.zero[n])
                 if value is not None and self.zero.get(n) is None:
@@ -453,6 +457,8 @@ class MirrorControl:
             self.resync = True
         self.base = self.filters["base"].value
         self.base_steady_since, self.elbow_prev = None, None
+        self.joint_good = {n: (now if zero.get(n) is not None else float("-inf")) for n in NAMES}
+        self.catching_up = {n for n in self.used if zero.get(n) is not None} if self.resync else set()
         self._set("LIVE", "engaged" if not self.resync else "resumed")
         self.last_send = self.clock()
         self.last_good = now
@@ -492,11 +498,12 @@ class MirrorControl:
             elif now - self.base_steady_since >= BASE_SETTLE_S:
                 self.base += math.copysign(min(abs(gap), BASE_SETTLE_DEG_S * dt), gap)
 
-    def _target(self):
+    def _target(self, fresh=None):
         target = {}
         for motor, name in zip(MOTORS, NAMES):
             value = self.base if name == "base" else self.filters[name].value
-            if motor not in self.joints or value is None or self.zero.get(name) is None:
+            if (motor not in self.joints or value is None or self.zero.get(name) is None
+                    or (fresh is not None and name not in fresh)):
                 target[motor] = self.goal[motor]
                 continue
             change = value - self.zero[name]  # filters are unwrapped, so no +-180 flip
@@ -543,29 +550,47 @@ class MirrorControl:
         # distance outside the range stops the motion.
         self.operator = in_range if self.state != "LIVE" else (distance is None or in_range)
 
-        # Long loss is decided before this frame can count as tracking.
+        # Long loss of every joint is decided before this frame can count as tracking.
         if self.state == "LIVE" and captured - self.last_good > HOLD_TO_WAIT:
             self._set("WAIT", "tracking lost > 1 s")
             self.steady = []
             self._hold_here()
 
-        tracked = raw is not None and self.operator and all(raw[n] is not None for n in self.used)
-        verdicts = {}
+        seen = {n: raw is not None and self.operator and raw[n] is not None for n in NAMES}
+        verdicts, fresh_joints = {}, set()
         if self.state == "LIVE":
-            if tracked:
-                verdicts = {n: self.filters[n].check(raw[n]) for n in self.used}
-                if all(v == "ok" for v in verdicts.values()):
-                    for n in NAMES:
-                        self.filters[n].update(raw[n])
-                    self._update_base(captured)
-                else:  # glitch: only the offending filters learn from it; arm holds
-                    for n, v in verdicts.items():
-                        if v == "outlier":
-                            self.filters[n].update(raw[n])
-                    tracked = False
-            else:
-                for n in self.used:
+            # Each joint follows on its own: a hidden wrist (bench 2026-12-12: ~960 of 5181
+            # frames) holds base, elbow and wrist but no longer stops the shoulder too.
+            for n in NAMES:
+                if not seen[n]:
                     self.filters[n].update(None)
+                    continue
+                verdict = self.filters[n].check(raw[n])
+                if n in self.used:
+                    verdicts[n] = verdict
+                if verdict != "ok":
+                    self.filters[n].update(raw[n])  # remembered as a suspect; joint holds
+                    continue
+                if captured - self.joint_good.get(n, captured) > HOLD_TO_WAIT:
+                    # Back after a long gap: start this joint's filter from here (keeping the
+                    # mapping) and let it catch up slowly.
+                    value = raw[n]
+                    if n == "base" and self.zero.get(n) is not None:
+                        value = self.zero[n] + wrap(value - self.zero[n])
+                    self.filters[n].reset(value)
+                    if n == "base":
+                        self.base = value
+                    if self.zero.get(n) is None:
+                        self.zero[n] = value
+                    self.catching_up.add(n)
+                else:
+                    self.filters[n].update(raw[n])
+                self.joint_good[n] = captured
+                fresh_joints.add(n)
+            if "base" in fresh_joints:
+                self._update_base(captured)
+        tracked_all = all(seen[n] for n in self.used)
+        tracked = bool(fresh_joints & set(self.used)) if self.state == "LIVE" else tracked_all
         if tracked:
             self.last_good = captured
 
@@ -573,9 +598,11 @@ class MirrorControl:
             self.not_before = captured + self.start_delay
         target = sent = None
         if self.state == "WAIT":
+            first = self.zero is None
+            usable = tracked_all if first else any(seen[n] for n in self.used)
             if captured < self.not_before:
                 self.steady = []
-            elif tracked:
+            elif usable:
                 self.steady.append((captured, raw))
                 self._try_engage(captured)
             else:
@@ -589,27 +616,27 @@ class MirrorControl:
             if not tracked or self.clock() - captured > MAX_GAP:
                 self._hold_here()
             else:
-                target = self._target()
-                # Step from the last goal, but never more than one step ahead of where each
-                # motor actually is: lost writes cannot pile up into a bigger jump.
+                target = self._target(fresh_joints)
                 # Speed limit from the real time since the last write (frames are irregular),
                 # and never more than two steps ahead of where each motor actually is, so lost
                 # writes cannot pile up into a jump. The profile velocity caps the rest.
                 dt = min(STEP_DT_MAX, self.clock() - self.last_send)
-                speed = (min(self.speed_counts, RESYNC_SPEED_DEG * COUNTS_PER_DEG) if self.resync
-                         else self.speed_counts)
-                limit = max(1, int(speed * dt))
                 step = {}
                 for m in self.goal:
+                    slow = NAMES[m - 1] in self.catching_up
+                    speed = min(self.speed_counts, RESYNC_SPEED_DEG * COUNTS_PER_DEG) if slow else self.speed_counts
+                    limit = max(1, int(speed * dt))
                     s = self.goal[m] + max(-limit, min(limit, target[m] - self.goal[m]))
                     lead = 2 * self.max_step
                     step[m] = max(self.present[m] - lead, min(self.present[m] + lead, s))
                 if step != self.goal:
                     self.bus.send_pose(step)
                     self.goal = sent = step
-                if self.resync and all(abs(target[m] - self.goal[m]) <= RESYNC_DONE_DEG * COUNTS_PER_DEG
-                                       for m in self.joints):
-                    self.resync = False
+                for m in self.joints:
+                    n = NAMES[m - 1]
+                    if n in self.catching_up and abs(target[m] - self.goal[m]) <= RESYNC_DONE_DEG * COUNTS_PER_DEG:
+                        self.catching_up.discard(n)
+                self.resync = bool(self.catching_up)
             self.last_send = self.clock()
         self._status(raw, tracked, captured)
         self._record(captured, raw, verdicts, target, sent, skeleton, depth, distance)

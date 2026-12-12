@@ -46,6 +46,14 @@ def world(elbow_deg=90.0, raise_deg=0.0, yaw_deg=0.0, wrist_deg=0.0, vis=0.99, d
                           "points": cam}}
 
 
+def hide_wrist(frame):
+    import copy
+    f = copy.deepcopy(frame)
+    for n in ("Right_Wrist", "Right_Index", "Right_Pinky"):
+        f["human_arm"]["world_points"][n]["visibility"] = 0.1
+    return f
+
+
 def make_bus(start=2048):
     bus = Mock()
     state = {m: start for m in (1, 2, 3, 4)}
@@ -102,6 +110,36 @@ class AngleTests(unittest.TestCase):
         f = AngleFilter()
         verdicts = [f.update(v) for v in (37.7, 47.6, 68.4, 71.5, 72.9, 83.2, 76.9, 87.7, 92.3)]
         self.assertNotIn("outlier", verdicts)
+
+
+class PerJointTests(IdentityElbow):
+    def test_hidden_wrist_holds_elbow_but_shoulder_keeps_following(self):
+        r = Rig(joints=(2, 3)).run([world(90, raise_deg=0)] * 15)
+        elbow = r.state[3]
+        r.run([hide_wrist(world(60, raise_deg=20))] * 40)   # 2.8 s with the wrist hidden
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertAlmostEqual(r.state[2] - 2048, 20 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+        self.assertEqual(r.state[3], elbow)
+
+    def test_joint_returning_after_long_gap_catches_up_slowly(self):
+        r = Rig(joints=(2, 3), range_deg=90).run([world(90)] * 15)
+        r.run([hide_wrist(world(90))] * 30)
+        previous, biggest = r.state[3], 0
+        for _ in range(60):
+            r.run([world(140)])
+            biggest = max(biggest, abs(r.state[3] - previous))
+            previous = r.state[3]
+        self.assertAlmostEqual(r.state[3] - 2048, 50 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+        self.assertLessEqual(biggest, int(30 * 0.15 * COUNTS_PER_DEG) + 1)
+
+    def test_joint_unseen_at_resume_is_not_pulled_to_the_start_pose(self):
+        r = Rig(joints=(2, 3)).run([world(90)] * 15)
+        r.run([world(130)] * 40)
+        bent = r.state[3]
+        r.run([{"human_arm": {}}] * 20)                     # everything lost: WAIT
+        r.run([hide_wrist(world(130))] * 15)                # resumes with the wrist hidden
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertEqual(r.state[3], bent)
 
 
 class BaseTests(IdentityElbow):
