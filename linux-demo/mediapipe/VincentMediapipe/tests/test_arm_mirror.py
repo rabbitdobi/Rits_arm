@@ -9,7 +9,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from arm_mirror import wrap
 from arm_mirror import COUNTS_PER_DEG, AngleFilter, MirrorControl, depth_angles, fuse, operator_distance, world_angles
 
+import arm_mirror
+
 LIMITS = {m: (0, 4095) for m in (1, 2, 3, 4)}
+
+
+class IdentityElbow(unittest.TestCase):
+    """Control tests use synthetic skeletons as ground truth: no elbow calibration."""
+
+    def setUp(self):
+        self._table = arm_mirror.ELBOW_CALIBRATION
+        arm_mirror.ELBOW_CALIBRATION = ((1, 1), (200, 200))
+
+    def tearDown(self):
+        arm_mirror.ELBOW_CALIBRATION = self._table
 
 
 def world(elbow_deg=90.0, raise_deg=0.0, yaw_deg=0.0, wrist_deg=0.0, vis=0.99, depth_error=0.0):
@@ -91,7 +104,7 @@ class AngleTests(unittest.TestCase):
         self.assertNotIn("outlier", verdicts)
 
 
-class BaseTests(unittest.TestCase):
+class BaseTests(IdentityElbow):
     def test_elbow_bend_with_heading_drift_does_not_turn_the_base(self):
         r = Rig(joints=(1, 3)).run([world(40, raise_deg=-20, yaw_deg=0)] * 15)
         self.assertEqual(r.c.state, "LIVE")
@@ -130,7 +143,7 @@ class OverlapTests(unittest.TestCase):
         self.assertIn("elbow", bad)
 
 
-class FusionTests(unittest.TestCase):
+class FusionTests(IdentityElbow):
     def test_agreeing_depth_is_fused_and_wild_depth_is_ignored(self):
         f = world(80)
         skel = world_angles(f["human_arm"]["world_points"])
@@ -154,7 +167,7 @@ class FusionTests(unittest.TestCase):
         self.assertIn("0.7-2.5", r.c.status)
 
 
-class MirrorTests(unittest.TestCase):
+class MirrorTests(IdentityElbow):
     def test_engages_after_delay_and_follows_elbow(self):
         r = Rig(start_delay=2.0).run([world(90)] * 20)
         self.assertEqual(r.c.state, "WAIT")  # still inside the walk-in delay at 1.4 s
@@ -324,6 +337,21 @@ class SyncReadTests(unittest.TestCase):
             self.assertEqual(bus.fast_positions(), present)
         self.assertEqual(calls["tx"], 5)
         self.assertEqual(calls["single"], 4)  # hardware errors once, not per call
+
+
+class ElbowCalibrationTests(unittest.TestCase):
+    def test_bench_table_expands_skeleton_range(self):
+        from arm_mirror import calibrated_elbow
+        self.assertAlmostEqual(calibrated_elbow(25), 10.6, places=1)
+        self.assertAlmostEqual(calibrated_elbow(85), 137.8, places=1)
+        self.assertLess(calibrated_elbow(30), calibrated_elbow(60))
+        self.assertLess(calibrated_elbow(60), calibrated_elbow(90))
+        self.assertLessEqual(calibrated_elbow(170), 145)
+
+    def test_strong_flexion_now_moves_the_robot(self):
+        # Bench: skeleton 89 -> 100 deg while the elbow really folded ~40 deg further.
+        from arm_mirror import calibrated_elbow
+        self.assertGreater(calibrated_elbow(100) - calibrated_elbow(70), 40)
 
 
 if __name__ == "__main__":

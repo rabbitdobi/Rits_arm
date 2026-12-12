@@ -212,7 +212,9 @@ def arguments():
     mirror.add_argument("--joints", default="1,2,3,4", help="Motor IDs to move, e.g. 1 or 1,2 (others hold)")
     mirror.add_argument("--signs", default="1,1,1,1", help="Direction per ID 1-4: 1 or -1")
     mirror.add_argument("--gains", default="1,1,1,1", help="Robot degrees per human degree, per ID 1-4")
-    mirror.add_argument("--range-deg", type=float, default=45.0, help="Max travel each way from the start pose")
+    mirror.add_argument("--range-deg", default="45",
+                        help="Max travel each way from the start pose: one value, or four for IDs 1-4 "
+                             "(e.g. 90,45,60,45)")
     mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
     run = commands.add_parser("run")
     run.add_argument("--arm-port")
@@ -224,14 +226,18 @@ def arguments():
             args.joints = tuple(int(v) for v in args.joints.split(","))
             args.signs = tuple(int(v) for v in args.signs.split(","))
             args.gains = tuple(float(v) for v in args.gains.split(","))
+            ranges = tuple(float(v) for v in args.range_deg.split(","))
+            args.range_deg = ranges * 4 if len(ranges) == 1 else ranges
         except ValueError:
             parser.error("--joints, --signs and --gains take comma-separated numbers")
         if not set(args.joints) <= set(JOINTS) or len(args.signs) != 4 or len(args.gains) != 4:
             parser.error("--joints uses IDs 1-4; --signs and --gains need four values")
         if any(v not in (1, -1) for v in args.signs) or any(not 0 < g <= 2 for g in args.gains):
             parser.error("--signs must be 1 or -1; --gains must be in (0, 2]")
-        if not 0 < args.range_deg <= 90 or not 5 <= args.speed_deg <= 180:
-            parser.error("--range-deg must be in (0, 90] and --speed-deg in [5, 180]")
+        if len(args.range_deg) != 4 or not all(0 < r <= 120 for r in args.range_deg):
+            parser.error("--range-deg takes one or four values in (0, 120]")
+        if not 5 <= args.speed_deg <= 180:
+            parser.error("--speed-deg must be in [5, 180]")
     if args.command == "run":
         if not (args.arm_port or args.hand_port) or bool(args.arm_port) != bool(args.calibration):
             parser.error("run needs --hand-port and/or --arm-port with --calibration")
@@ -331,7 +337,7 @@ def run_mirror(bus, limits, args, stack):
     bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
-          f"+-{args.range_deg:g} deg from the start pose, <= {args.speed_deg:g} deg/s.")
+          f"+-{'/'.join(f'{r:g}' for r in args.range_deg)} deg from the start pose, <= {args.speed_deg:g} deg/s.")
     input("Clear the arm's path, keep the power cutoff ready, hold the arm still in a raised\n"
           "start pose, then press Enter to lock the motors there (Ctrl+C cancels): ")
     stack.callback(report_hold, bus, args.arm_port)

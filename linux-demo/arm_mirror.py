@@ -209,6 +209,32 @@ def depth_angles(frame):
                 elbow=180.0 - _angle(_sub(s, e), _sub(w, e)))
 
 
+# MediaPipe's world skeleton compresses elbow flexion: on the bench (2026-12-12, 5406
+# frames over three runs, overlapped frames excluded) D455-measured flexion spanned
+# 10-145 deg while the skeleton spanned about 25-100 deg, so a deep bend barely moved
+# the robot. Checked against two independent references: frames with the arm parallel
+# to the image (2D angle = true angle) gave median errors of 4.2 deg for depth and
+# 10.6 deg for the skeleton, and a reconstruction from 2D positions + bone lengths
+# agreed with depth (skeleton 80-90 -> depth 138-142, reconstruction 121-130 deg).
+# This table maps skeleton flexion to the median depth-measured flexion per 10 deg bin;
+# it is the fallback when depth is missing or implausible.
+ELBOW_CALIBRATION = ((25, 10.6), (35, 13.3), (45, 21.7), (55, 53.7), (65, 74.3), (75, 110.5),
+                     (85, 137.8), (95, 141.9), (105, 142.7), (115, 144.4))
+ELBOW_AGREE_DEG = 35.0    # depth within this of the calibrated skeleton is trusted...
+ELBOW_DEPTH_WEIGHT = 0.75  # ...and weighted this much: it was the most accurate source
+
+
+def calibrated_elbow(skeleton_deg):
+    """Skeleton elbow flexion mapped onto the depth-measured scale (piecewise linear)."""
+    table = ELBOW_CALIBRATION
+    if skeleton_deg <= table[0][0]:
+        return table[0][1] * skeleton_deg / table[0][0] if skeleton_deg > 0 else 0.0
+    for (x0, y0), (x1, y1) in zip(table, table[1:]):
+        if skeleton_deg <= x1:
+            return y0 + (y1 - y0) * (skeleton_deg - x0) / (x1 - x0)
+    return table[-1][1]
+
+
 class Fusion:
     """Skeleton angles corrected by D455 depth angles.
 
@@ -228,7 +254,17 @@ class Fusion:
         if world is None:
             return None, {}
         fused, source = dict(world), {}
+        if world.get("elbow") is not None:
+            mapped = calibrated_elbow(world["elbow"])
+            d = depth.get("elbow")
+            if d is not None and abs(d - mapped) <= ELBOW_AGREE_DEG:
+                fused["elbow"] = ELBOW_DEPTH_WEIGHT * d + (1 - ELBOW_DEPTH_WEIGHT) * mapped
+                source["elbow"] = "fused"
+            else:
+                fused["elbow"], source["elbow"] = mapped, "world"
         for n in FUSED:
+            if n == "elbow":
+                continue
             w, d = world.get(n), depth.get(n)
             if w is None:
                 continue
@@ -318,7 +354,9 @@ class MirrorControl:
         self.used = [NAMES[m - 1] for m in self.joints]
         self.signs = dict(zip(MOTORS, signs))
         self.gains = dict(zip(MOTORS, gains))
-        self.range = int(range_deg * COUNTS_PER_DEG)                    # round inward
+        ranges = range_deg if isinstance(range_deg, (list, tuple)) else (range_deg,) * 4
+        self.ranges = {m: int(r * COUNTS_PER_DEG) for m, r in zip(MOTORS, ranges)}  # round inward
+        self.range = min(self.ranges.values())
         self.speed_counts = speed_deg * COUNTS_PER_DEG  # counts per second
         self.max_step = max(1, int(self.speed_counts * STEP_DT_MAX))
         self.goal = dict(goal)          # what the motors are commanded to now
@@ -467,7 +505,7 @@ class MirrorControl:
             goal = self.start[motor] + self.signs[motor] * self.gains[motor] * change * COUNTS_PER_DEG
             home = self.home[motor]
             low, high = self.limits[motor]
-            goal = max(home - self.range, min(home + self.range, goal))
+            goal = max(home - self.ranges[motor], min(home + self.ranges[motor], goal))
             target[motor] = int(max(low, min(high, round(goal))))
         return target
 
