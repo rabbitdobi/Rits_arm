@@ -36,6 +36,7 @@ def make_bus(start=2048):
     bus = Mock()
     state = {m: start for m in (1, 2, 3, 4)}
     bus.positions.side_effect = lambda: dict(state)
+    bus.fast_positions.side_effect = lambda: dict(state)
     bus.send_pose.side_effect = lambda pose: state.update(pose)
     return bus, state
 
@@ -241,6 +242,37 @@ class MirrorTests(unittest.TestCase):
             r.run([world(30, raise_deg=-20, yaw_deg=yaw)] * 2)
             self.assertGreaterEqual(r.state[1], last - 1)
             last = r.state[1]
+
+
+class SyncReadTests(unittest.TestCase):
+    def test_fast_positions_reads_all_motors_in_one_transaction(self):
+        import xm430_arm_demo as x
+        present = {1: 2067, 2: 1015, 3: 1993, 4: 2653}
+        calls = {"tx": 0, "single": 0}
+
+        class FakeSync:
+            def __init__(self, port, packet, address, length):
+                self.ids = []
+            def addParam(self, motor):
+                self.ids.append(motor); return True
+            def txRxPacket(self):
+                calls["tx"] += 1; return 0
+            def isAvailable(self, motor, address, length):
+                return motor in self.ids
+            def getData(self, motor, address, length):
+                return present[motor]
+        sdk = Mock(COMM_SUCCESS=0, GroupSyncRead=FakeSync)
+        bus = x.ArmBus.__new__(x.ArmBus)
+        bus.sdk, bus.port, bus.packet = sdk, Mock(), Mock()
+
+        def single(motor, address, size=1):
+            calls["single"] += 1
+            return 0
+        bus.read = single
+        for _ in range(5):
+            self.assertEqual(bus.fast_positions(), present)
+        self.assertEqual(calls["tx"], 5)
+        self.assertEqual(calls["single"], 4)  # hardware errors once, not per call
 
 
 if __name__ == "__main__":

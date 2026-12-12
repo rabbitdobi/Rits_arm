@@ -212,7 +212,7 @@ def arguments():
     mirror.add_argument("--joints", default="1,2,3,4", help="Motor IDs to move, e.g. 1 or 1,2 (others hold)")
     mirror.add_argument("--signs", default="1,1,1,1", help="Direction per ID 1-4: 1 or -1")
     mirror.add_argument("--gains", default="1,1,1,1", help="Robot degrees per human degree, per ID 1-4")
-    mirror.add_argument("--range-deg", type=float, default=30.0, help="Max travel each way from the G pose")
+    mirror.add_argument("--range-deg", type=float, default=45.0, help="Max travel each way from the start pose")
     mirror.add_argument("--speed-deg", type=float, default=60.0, help="Max joint speed in degrees per second")
     run = commands.add_parser("run")
     run.add_argument("--arm-port")
@@ -293,6 +293,15 @@ def main():
     return 0
 
 
+def usb_latency_ms(port):
+    """The FTDI latency timer behind a /dev/ttyUSB* port (Linux), or None."""
+    try:
+        name = Path(port).resolve().name
+        return int(Path(f"/sys/bus/usb-serial/devices/{name}/latency_timer").read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def run_mirror(bus, limits, args, stack):
     from datetime import datetime
     from arm_mirror import MirrorControl
@@ -315,6 +324,10 @@ def run_mirror(bus, limits, args, stack):
     except (RuntimeError, OSError) as exc:
         raise DemoError(f"D455 not delivering frames ({exc}). Unplug it for 5 s, replug into a "
                         "USB 3 port, close other camera programs, then check ./demo.sh probe") from exc
+    latency = usb_latency_ms(args.arm_port)
+    if latency is not None and latency > 2:
+        print(f"Note: USB latency timer for {args.arm_port} is {latency} ms, which slows control a lot.\n"
+              "      Run ./demo.sh fast-usb once (asks for the computer password), then start again.")
     bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "

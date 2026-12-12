@@ -76,6 +76,33 @@ class ArmBus:
             readings[motor] = self.read(motor, PRESENT_POSITION, 4)
         return readings
 
+    def fast_positions(self, error_check_s=1.0):
+        """All four present positions in one Sync Read; hardware errors checked once a second.
+
+        positions() costs eight serial round trips; on Linux each can wait for the USB
+        adapter's latency timer (16 ms by default), which capped live control at ~6 fps.
+        """
+        if not hasattr(self, "_sync_read"):
+            self._sync_read = self.sdk.GroupSyncRead(self.port, self.packet, PRESENT_POSITION, 4)
+            for motor in JOINTS:
+                if not self._sync_read.addParam(motor):
+                    raise DemoError(f"Could not add ID {motor:03} to the position sync read")
+            self._last_error_check = 0.0
+        now = time.monotonic()
+        if now - self._last_error_check >= error_check_s:
+            for motor in JOINTS:
+                if self.read(motor, HARDWARE_ERROR):
+                    raise DemoError(f"ID {motor:03} reports a hardware error")
+            self._last_error_check = now
+        self.check(None, "sync read positions", self._sync_read.txRxPacket(), 0)
+        readings = {}
+        for motor in JOINTS:
+            if not self._sync_read.isAvailable(motor, PRESENT_POSITION, 4):
+                raise DemoError(f"ID {motor:03}: no position in sync read")
+            value = self._sync_read.getData(motor, PRESENT_POSITION, 4)
+            readings[motor] = value - (1 << 32) if value >= 1 << 31 else value
+        return readings
+
     def inspect(self):
         limits = {}
         for motor, joint in JOINTS.items():

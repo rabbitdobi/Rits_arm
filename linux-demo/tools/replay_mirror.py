@@ -24,6 +24,7 @@ goal = {m: v for m, v in state.items()}
 vel = {m: 0.0 for m in state}
 bus = Mock()
 bus.positions.side_effect = lambda: {m: int(round(v)) for m, v in state.items()}
+bus.fast_positions.side_effect = bus.positions.side_effect
 bus.send_pose.side_effect = lambda p: goal.update(p)
 clock = [E[0]["t"]]
 

@@ -281,9 +281,12 @@ class MirrorControl:
     def _set(self, state, reason):
         self.state, self.reason = state, reason
 
+    def _positions(self):
+        return self.bus.fast_positions()
+
     def _hold_here(self):
         """Stop any queued motion: command the motors to where they are now."""
-        self.present = self.bus.positions()
+        self.present = self._positions()
         here = {m: self.present[m] for m in self.goal}
         if here != self.goal:
             self.bus.send_pose(here)
@@ -319,7 +322,7 @@ class MirrorControl:
             if n in self.used and rel[-1] - rel[0] > STEADY_DEG:
                 return
             zero[n] = base + rel[len(rel) // 2]  # median: one odd sample cannot set the zero
-        self.present = self.bus.positions()
+        self.present = self._positions()
         if any(abs(self.present[m] - self.goal[m]) > LAG_COUNTS for m in self.goal):
             self._set("STOPPED", "arm is away from its commanded pose")
             self.note = "STOPPED | arm is away from its commanded pose: check it, press G"
@@ -420,7 +423,7 @@ class MirrorControl:
             else:
                 self.steady = []
         elif self.state == "LIVE" and self.clock() - self.last_send >= INTERVAL:
-            self.present = self.bus.positions()
+            self.present = self._positions()
             lag = max(abs(self.present[m] - self.goal[m]) for m in self.goal)
             if lag > LAG_COUNTS + 2 * self.max_step:  # goals may lead the motor by 2 steps
                 from xm430_arm_demo import DemoError

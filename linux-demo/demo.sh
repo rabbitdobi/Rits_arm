@@ -75,6 +75,16 @@ time.sleep(5)
 print("Done. Now run: ./demo.sh probe")
 PY
         ;;
+    fast-usb)
+        # ROBOTIS-recommended: cut the USB serial latency timer from 16 ms to 1 ms.
+        # A udev rule keeps it after replugging or rebooting.
+        dev=$(basename "$(readlink -f "$ARM")")
+        rule='ACTION=="add", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", ATTR{latency_timer}="1"'
+        echo "$rule" | sudo tee /etc/udev/rules.d/99-dynamixel-latency.rules >/dev/null
+        sudo udevadm control --reload-rules
+        echo 1 | sudo tee "/sys/bus/usb-serial/devices/$dev/latency_timer" >/dev/null
+        echo "USB latency timer for $dev: $(cat /sys/bus/usb-serial/devices/$dev/latency_timer) ms (was 16)"
+        ;;
     probe)
         python "$VISION/realsense_probe.py" --preview
         ;;
@@ -184,6 +194,7 @@ Usage: ./demo.sh <step>
   check    read-only XM430 check (no motion)
   probe    D455 color + depth preview
   reset-camera  restart a stuck D455 (no frames), then try probe again
+  fast-usb set the U2D2 USB latency to 1 ms (once per computer; needs password)
   camera   D455 hand tracking preview (no motion)
   teach    record neutral + six 20 mm poses -> calibration/bench_<time>.json
   arm      live arm mapping with the newest calibration
