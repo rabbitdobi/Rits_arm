@@ -33,7 +33,7 @@ cd ~/Rits_arm_linux && git pull --ff-only && cd linux-demo && chmod +x demo.sh
 Angles come from two sources checked against each other: MediaPipe's own 3D skeleton (pose world landmarks), which is smooth, and the D455's measured joint depth. For the shoulder and elbow, when the two agree within 15° they are averaged (`[fused]` in the top bar); when depth hits a clothing edge or hole the skeleton alone is used (`[world]`). Mirroring also starts only when the D455 measures your right shoulder 0.7–2.5 m away, so people in the background are ignored.
 
 1. Put the D455 at about chest height, facing the spot where you will stand, 1.2–1.5 m away. Move the terminal aside so the preview window is visible.
-2. Run `./demo.sh mirror --joints 3` first: only the elbow moves. Type `MOVE`. Hold the arm still in a raised pose with one hand and press Enter with the other: the motors lock there and you can let go.
+2. Run `./demo.sh mirror --joints 3` first: only the elbow moves. Hold the arm still in a raised pose with one hand and press Enter with the other: the motors lock there and you can let go.
 3. Within 5 s, walk into place and hold your right arm still. Mirroring starts by itself (top bar shows `LIVE`). No key is needed.
 4. Bend your elbow slowly. If the robot bends the wrong way, quit and add `--signs 1,1,-1,1` (one value per motor 1–4; -1 reverses that motor). Repeat with `--joints 2`, `--joints 1`, `--joints 4`, then all four.
 
@@ -116,10 +116,10 @@ With the arm at the taught neutral pose, its path clear, and the motor power cut
 python linux_teleop.py run --arm-port "$ARM" --calibration bench.json
 ```
 
-1. Type `MOVE` when the terminal prompts you.
+1. Press Enter when the terminal prompts you (Ctrl+C cancels).
 2. Click the camera preview, hold your right palm still at a distance where depth is stable, and press **G**. On the first engagement the program enables motor torque.
 3. Move your palm slowly by 2–3 cm. The arm should make a small corresponding movement. **S** pauses and **Q** exits. If palm depth is lost, the demo pauses until you press **G** again.
-4. After exiting, support the arm before releasing motor torque. Run the command below and type `RELEASE` when prompted.
+4. After exiting, support the arm before releasing motor torque. Run the command below and press Enter when prompted.
 
 ```bash
 python linux_teleop.py release --arm-port "$ARM"

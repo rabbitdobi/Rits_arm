@@ -257,9 +257,9 @@ def main():
             if args.command == "mirror":
                 return run_mirror(bus, limits, args, stack)
             if args.command == "release":
-                if input("Physically support the arm against gravity. Type RELEASE: ") == "RELEASE":
-                    bus.release()
-                    print("Torque released.")
+                input("Support the arm against gravity, then press Enter to release it (Ctrl+C cancels): ")
+                bus.release()
+                print("Torque released.")
                 return 0
             if args.calibration:
                 calibration = json.loads(args.calibration.read_text(encoding="utf-8"))
@@ -267,16 +267,15 @@ def main():
                     raise DemoError("Unknown calibration file format")
                 mapping = LocalMapping(calibration.get("poses"), limits)
                 bus.capture(limits)
-            if input("Clear the tool path, keep the arm supported until torque is enabled, and have the power cutoff ready. Type MOVE: ") != "MOVE":
-                return 0
+            input("Clear the tool path, keep the arm supported until torque is enabled, have the power "
+                  "cutoff ready, then press Enter (Ctrl+C cancels): ")
             if args.hand_port:
                 import serial
 
                 hand = stack.enter_context(serial.Serial(args.hand_port, 115200, timeout=0,
                                                          write_timeout=.15, exclusive=True))
                 time.sleep(2)  # USB serial may reset the Uno and move fingers open.
-                if input("Check that all five fingers are open. Type OPEN: ") != "OPEN":
-                    return 0
+                input("Check that all five fingers are open, then press Enter (Ctrl+C cancels): ")
             if bus is not None:
                 stack.callback(report_hold, bus, args.arm_port)
             sys.path.insert(0, str(VISION))
@@ -301,7 +300,7 @@ def run_mirror(bus, limits, args, stack):
 
     if any(bus.read(motor, 64) for motor in JOINTS):  # TORQUE_ENABLE
         raise DemoError("Motors are still locked from the last run. Support the arm, run "
-                        "./demo.sh release (type RELEASE), then start again")
+                        "./demo.sh release (press Enter), then start again")
     # Prove the camera delivers frames before locking the motors, so a missing or stuck
     # D455 never leaves them on.
     sys.path.insert(0, str(VISION))
@@ -320,10 +319,9 @@ def run_mirror(bus, limits, args, stack):
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
           f"+-{args.range_deg:g} deg from the start pose, <= {args.speed_deg:g} deg/s.")
-    if input("Clear the arm's path and keep the power cutoff ready. Type MOVE: ") != "MOVE":
-        return 0
+    input("Clear the arm's path, keep the power cutoff ready, hold the arm still in a raised\n"
+          "start pose, then press Enter to lock the motors there (Ctrl+C cancels): ")
     stack.callback(report_hold, bus, args.arm_port)
-    input("Hold the arm still in a raised start pose. Press Enter to lock the motors there: ")
     # ~2 degrees: the operator is holding the arm by hand at this moment.
     goal = bus.enable(bus.positions(), limits, tolerance=25)
     # Profile velocity unit is 0.229 rpm (1.374 deg/s), rounded down so the hardware cap
