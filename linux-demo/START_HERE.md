@@ -37,7 +37,7 @@ Angles come from two sources checked against each other: MediaPipe's own 3D skel
 3. Within 5 s, walk into place and hold your right arm still. Mirroring starts by itself (top bar shows `LIVE`). No key is needed.
 4. Bend your elbow slowly. If the robot bends the wrong way, quit and add `--signs 1,1,-1,1` (one value per motor 1–4; -1 reverses that motor). Repeat with `--joints 2`, `--joints 1`, `--joints 4`, then all four.
 
-Each motor stays within ±30° of its pose when the motors locked and moves at most 20°/s (`--range-deg`, `--speed-deg`; `--gains 1,1,1,0.5` scales a joint). A bad frame is ignored and the arm holds. If you leave the picture for more than 1 s, the robot holds; when you come back and stand still it resumes from where it is, without a jump. **S** stops until you press **G**; **Q** exits. After exiting, support the arm and run `./demo.sh release`.
+Each motor stays within ±30° of its pose when the motors locked and moves at most 60°/s (`--range-deg`, `--speed-deg`; `--gains 1,1,1,0.5` scales a joint). A bad frame is ignored and the arm holds. If you leave the picture for more than 1 s, the robot holds; when you come back and stand still it resumes from where it is, without a jump. **S** stops until you press **G**; **Q** exits. After exiting, support the arm and run `./demo.sh release`.
 
 ### Share test data
 
