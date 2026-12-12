@@ -112,6 +112,29 @@ class AngleTests(unittest.TestCase):
         self.assertNotIn("outlier", verdicts)
 
 
+class AbsoluteTests(IdentityElbow):
+    ZERO = {"1": 2048, "2": 1500, "3": 1800, "4": 2048}
+
+    def test_bent_operator_elbow_makes_a_bent_robot_elbow_slowly(self):
+        r = Rig(joints=(3,), robot_zero=self.ZERO)
+        previous, biggest = r.state[3], 0
+        for _ in range(120):
+            r.run([world(120)])
+            biggest = max(biggest, abs(r.state[3] - previous))
+            previous = r.state[3]
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertAlmostEqual(r.state[3], 1800 + 120 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+        self.assertLessEqual(biggest, int(30 * 0.15 * COUNTS_PER_DEG) + 1)  # matched slowly
+
+    def test_absolute_limits_clamp(self):
+        r = Rig(joints=(3,), robot_zero=self.ZERO).run([world(170)] * 150)
+        self.assertLessEqual(r.state[3], 1800 + int(140 * COUNTS_PER_DEG) + 1)
+
+    def test_shoulder_copies_elevation(self):
+        r = Rig(joints=(2,), robot_zero=self.ZERO).run([world(60, raise_deg=30)] * 150)
+        self.assertAlmostEqual(r.state[2], 1500 + 30 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+
+
 class PerJointTests(IdentityElbow):
     def test_hidden_wrist_holds_elbow_but_shoulder_keeps_following(self):
         r = Rig(joints=(2, 3)).run([world(90, raise_deg=0)] * 15)

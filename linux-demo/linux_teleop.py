@@ -202,6 +202,9 @@ class LiveControl:
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    zero = commands.add_parser("zero", help="Record the robot's straight-arm reference pose")
+    zero.add_argument("--arm-port", required=True)
+    zero.add_argument("--output", type=Path, default=HERE / "calibration" / "robot_zero.json")
     for name in ("teach", "release"):
         sub = commands.add_parser(name)
         sub.add_argument("--arm-port", required=True)
@@ -215,6 +218,8 @@ def arguments():
     mirror.add_argument("--range-deg", default="45",
                         help="Max travel each way from the start pose: one value, or four for IDs 1-4 "
                              "(e.g. 90,45,60,45)")
+    mirror.add_argument("--relative", action="store_true",
+                        help="Ignore calibration/robot_zero.json: copy changes from the start pose")
     mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
     run = commands.add_parser("run")
     run.add_argument("--arm-port")
@@ -262,6 +267,8 @@ def main():
                 return 0
             if args.command == "mirror":
                 return run_mirror(bus, limits, args, stack)
+            if args.command == "zero":
+                return record_zero(bus, limits, args.output)
             if args.command == "release":
                 input("Support the arm against gravity, then press Enter to release it (Ctrl+C cancels): ")
                 bus.release()
@@ -296,6 +303,22 @@ def main():
     except (RuntimeError, OSError, ValueError, EOFError, ImportError) as exc:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 1
+    return 0
+
+
+def record_zero(bus, limits, path):
+    """Save the encoder readings of the robot's reference pose for absolute mirroring."""
+    print("Reference pose, with torque off (support the arm):\n"
+          "  002 shoulder: upper arm horizontal, pointing forward\n"
+          "  003 elbow:    straight (forearm in line with the upper arm)\n"
+          "  004 wrist:    straight (in line with the forearm)\n"
+          "  001 base:     any; the base stays relative to where mirroring starts")
+    input("Hold the arm still in that pose, then press Enter (Ctrl+C cancels): ")
+    pose = bus.capture(limits, tolerance=12)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "pose": {str(m): v for m, v in pose.items()}}, indent=2) + "\n",
+                    encoding="utf-8")
+    print(f"Saved {path}: {pose}\nMirror now copies your actual shoulder, elbow and wrist angles.")
     return 0
 
 
@@ -334,6 +357,15 @@ def run_mirror(bus, limits, args, stack):
     if latency is not None and latency > 2:
         print(f"Note: USB latency timer for {args.arm_port} is {latency} ms, which slows control a lot.\n"
               "      Run ./demo.sh fast-usb once (asks for the computer password), then start again.")
+    zero_path = HERE / "calibration" / "robot_zero.json"
+    robot_zero = None
+    if not args.relative and zero_path.exists():
+        robot_zero = json.loads(zero_path.read_text(encoding="utf-8"))["pose"]
+        print(f"Absolute mode ({zero_path.name}): shoulder, elbow and wrist copy your actual angles;\n"
+              "after you hold still the robot first moves slowly (30 deg/s) to your pose.")
+    else:
+        print("Relative mode: joints copy your changes from the start pose"
+              + ("" if args.relative else " (run ./demo.sh zero once for absolute mode)") + ".")
     bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
@@ -358,6 +390,7 @@ def run_mirror(bus, limits, args, stack):
     log_file = stack.enter_context(log_path.open("x", encoding="utf-8"))
     log_file.write(json.dumps(dict(kind="settings", version=2, joints=args.joints, signs=args.signs,
                                    gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
+                                   robot_zero=robot_zero,
                                    start_goal=goal, limits=limits)) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
           f"mirroring starts by itself. Log: {log_path}")
@@ -365,7 +398,7 @@ def run_mirror(bus, limits, args, stack):
 
     live = MirrorControl(bus, limits, args.joints, args.signs, args.gains, args.range_deg,
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
-                         start_delay=5.0)
+                         start_delay=5.0, robot_zero=robot_zero)
     run(parse_args(["--realsense", "--no-trails", "--arm-tracking", "--no-hands"]), live=live)
     print(f"Mirror log saved: {log_path}. Upload with ./demo.sh upload")
     return 0

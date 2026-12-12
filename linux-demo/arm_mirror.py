@@ -56,6 +56,7 @@ BASE_BAND_DEG = 10.0      # base follows heading changes beyond this band (ignor
 BASE_FREEZE_ELBOW = 30.0  # ...and holds while the elbow bends faster than this (deg/s)
 BASE_SETTLE_S = 0.5       # once the heading is steady this long, the band gap closes slowly
 BASE_SETTLE_DEG_S = 10.0
+ABSOLUTE_LIMITS = {2: (-60.0, 90.0), 3: (0.0, 140.0), 4: (-80.0, 80.0)}  # robot degrees
 NAMES = ("base", "shoulder", "elbow", "wrist")
 MOTORS = (1, 2, 3, 4)
 # Landmarks each angle needs (world visibility and, where available, image visibility).
@@ -345,7 +346,8 @@ class MirrorControl:
     """Called by the vision loop once per frame; owns all arm writes while live."""
 
     def __init__(self, bus, limits, joints=MOTORS, signs=(1, 1, 1, 1), gains=(1, 1, 1, 1),
-                 range_deg=30.0, speed_deg=20.0, goal=None, clock=None, log=None, start_delay=0.0):
+                 range_deg=30.0, speed_deg=20.0, goal=None, clock=None, log=None, start_delay=0.0,
+                 robot_zero=None, absolute_limits=None):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -369,6 +371,12 @@ class MirrorControl:
         self.present = None
         self.note = None
         self.source, self.operator = {}, False
+        # Absolute mode: with the robot's straight-arm encoder readings known, shoulder,
+        # elbow and wrist copy the operator's actual angles (a bent elbow makes a bent robot
+        # elbow), instead of changes from the start pose. The base stays relative.
+        self.robot_zero = {int(k): v for k, v in robot_zero.items()} if robot_zero else None
+        self.absolute = {m for m in (2, 3, 4) if self.robot_zero is not None}
+        self.abs_limits = dict(ABSOLUTE_LIMITS, **(absolute_limits or {}))
         self.fusion = Fusion()
         self.resync = False
         self.catching_up = set()  # joints returning after a long gap: they move slowly
@@ -458,7 +466,12 @@ class MirrorControl:
         self.base = self.filters["base"].value
         self.base_steady_since, self.elbow_prev = None, None
         self.joint_good = {n: (now if zero.get(n) is not None else float("-inf")) for n in NAMES}
-        self.catching_up = {n for n in self.used if zero.get(n) is not None} if self.resync else set()
+        if first:
+            # Only absolute joints have somewhere to travel: to the operator's actual angles.
+            self.catching_up = {NAMES[m - 1] for m in self.joints if m in self.absolute}
+        else:
+            self.catching_up = {n for n in self.used if zero.get(n) is not None}
+        self.resync = bool(self.catching_up)
         self._set("LIVE", "engaged" if not self.resync else "resumed")
         self.last_send = self.clock()
         self.last_good = now
@@ -506,12 +519,19 @@ class MirrorControl:
                     or (fresh is not None and name not in fresh)):
                 target[motor] = self.goal[motor]
                 continue
+            low, high = self.limits[motor]
+            if motor in self.absolute:
+                angle = self.gains[motor] * value
+                lo, hi = self.abs_limits[motor]
+                angle = max(lo, min(hi, angle))
+                goal = self.robot_zero[motor] + self.signs[motor] * angle * COUNTS_PER_DEG
+                target[motor] = int(max(low, min(high, round(goal))))
+                continue
             change = value - self.zero[name]  # filters are unwrapped, so no +-180 flip
             if abs(change) < DEADBAND_DEG:
                 change = 0.0
             goal = self.start[motor] + self.signs[motor] * self.gains[motor] * change * COUNTS_PER_DEG
             home = self.home[motor]
-            low, high = self.limits[motor]
             goal = max(home - self.ranges[motor], min(home + self.ranges[motor], goal))
             target[motor] = int(max(low, min(high, round(goal))))
         return target
@@ -649,7 +669,8 @@ class MirrorControl:
                 parts.append(f"{n[0].upper()}{v - self.zero[n]:+.0f}"
                              if v is not None and self.zero.get(n) is not None else f"{n[0].upper()}--")
             src = "fused" if "fused" in self.source.values() else "world"
-            hold = " (catching up)" if self.resync else ("" if tracked else " (holding)")
+            hold = (" (matching your pose)" if self.resync and self.reason == "engaged"
+                    else " (catching up)" if self.resync else ("" if tracked else " (holding)"))
             self.status = f"LIVE {' '.join(parts)} deg [{src}]{hold} | S stop, Q exit"
         elif self.state == "WAIT":
             if captured < self.not_before:
