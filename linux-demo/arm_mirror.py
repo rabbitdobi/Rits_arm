@@ -32,15 +32,16 @@ HOLD_TO_WAIT = 1.0        # seconds without tracking before a fresh steady start
 STEADY_S = 0.6            # how long the arm must be steady to engage
 STEADY_MIN_FRAMES = 4
 STEADY_DEG = 8.0          # max spread of each used angle over STEADY_S
-OUTLIER_DEG = 25.0        # a (median-filtered) sample this far from the estimate is dropped...
-OUTLIER_ACCEPT = 6        # ...unless this many in a row agree (a genuine fast move)
+JUMP_DEG = 35.0           # a (median-of-3) sample this far from the previous one is a suspect...
+CONFIRM_DEG = 15.0        # ...accepted once the next sample lands within this of it (a real move)
 DEADBAND_DEG = 1.5
 SMOOTHING = 0.4           # weight of each accepted sample
 LAG_COUNTS = 40           # allowed motor lag behind the goal before the run stops
 MIN_VISIBILITY = 0.5
 MIN_YAW_REACH_M = 0.10    # horizontal reach below which yaw is undefined (arm hanging)
 WRIST_MAX_FOREARM_ELEV = 65.0  # wrist pitch undefined when the forearm is near vertical
-AGREE_DEG = 15.0
+AGREE_DEG = 15.0          # depth and skeleton (after bias removal) within this are averaged
+BIAS_WINDOW = 40          # recent depth-minus-skeleton differences used to estimate the bias
 FUSED = ("shoulder", "elbow")
 OPERATOR_Z = (0.7, 2.5)
 NAMES = ("base", "shoulder", "elbow", "wrist")
@@ -149,73 +150,99 @@ def depth_angles(frame):
                 elbow=180.0 - _angle(_sub(s, e), _sub(w, e)))
 
 
-def fuse(world, depth):
-    """Average skeleton and depth angles where they agree; otherwise trust the skeleton."""
-    if world is None:
-        return None, {}
-    fused, source = dict(world), {}
-    for n in FUSED:
-        w, d = world.get(n), depth.get(n)
-        if w is None:
-            continue
-        if d is not None and abs(d - w) <= AGREE_DEG:
-            fused[n], source[n] = (w + d) / 2, "fused"
-        else:
+class Fusion:
+    """Skeleton angles corrected by D455 depth angles.
+
+    Bench data (2026-12-12) showed depth elbow flexion reading ~23 deg higher than the
+    skeleton on average, with more frame-to-frame jitter. So depth is compared after
+    removing a running median of the difference, and averaged in only when it agrees.
+    """
+
+    def __init__(self):
+        self.diffs = {n: [] for n in FUSED}
+
+    def bias(self, n):
+        d = sorted(self.diffs[n])
+        return d[len(d) // 2] if len(d) >= 5 else 0.0
+
+    def __call__(self, world, depth):
+        if world is None:
+            return None, {}
+        fused, source = dict(world), {}
+        for n in FUSED:
+            w, d = world.get(n), depth.get(n)
+            if w is None:
+                continue
             source[n] = "world"
-    return fused, source
+            if d is None:
+                continue
+            corrected = d - self.bias(n)
+            if abs(corrected - w) <= AGREE_DEG:
+                fused[n], source[n] = (w + corrected) / 2, "fused"
+            if abs(d - w) <= 60:  # ignore wild depth (holes, edges) when learning the bias
+                self.diffs[n] = (self.diffs[n] + [d - w])[-BIAS_WINDOW:]
+        return fused, source
+
+
+def fuse(world, depth):
+    """Stateless version (no bias): average where skeleton and depth agree."""
+    return Fusion()(world, depth)
 
 
 class AngleFilter:
-    """Median-of-3, then outlier gate, then smoothing. Yaw is kept continuous (unwrapped)."""
+    """Median-of-3, then a frame-to-frame jump check, then smoothing.
+
+    A sample that jumps more than JUMP_DEG from the previous accepted one is held back;
+    if the next sample confirms it (within CONFIRM_DEG) the move is real and is accepted,
+    otherwise it was a one-frame glitch and is dropped. Fast but continuous moves, which
+    change a few tens of degrees per frame at most, pass. Yaw is kept unwrapped.
+    """
 
     def __init__(self, circular=False):
         self.circular = circular
         self.reset()
 
     def reset(self, value=None):
-        self.value, self.pending, self.recent = value, [], []
+        self.value, self.recent, self.last, self.suspect = value, [], value, None
 
     def diff(self, a, b):
         return wrap(a - b) if self.circular else a - b
 
     def _unwrap(self, sample):
-        ref = self.value if self.value is not None else (self.recent[-1] if self.recent else None)
+        ref = self.last if self.last is not None else self.value
         return sample if (ref is None or not self.circular) else ref + wrap(sample - ref)
+
+    def _candidate(self, sample):
+        unwrapped = self._unwrap(sample)
+        window = (self.recent + [unwrapped])[-3:]
+        return unwrapped, sorted(window)[len(window) // 2]
 
     def check(self, sample):
         """Verdict for sample without changing state: 'ok', 'outlier' or 'missing'."""
         if sample is None:
             return "missing"
-        if self.value is None:
+        if self.last is None:
             return "ok"
-        candidate = self._median(self._unwrap(sample))
-        if abs(candidate - self.value) <= OUTLIER_DEG:
+        _, candidate = self._candidate(sample)
+        if abs(candidate - self.last) <= JUMP_DEG:
             return "ok"
-        pending = (self.pending + [candidate])[-OUTLIER_ACCEPT:]
-        consistent = len(pending) == OUTLIER_ACCEPT and max(pending) - min(pending) <= OUTLIER_DEG
-        return "ok" if consistent else "outlier"
-
-    def _median(self, unwrapped):
-        window = (self.recent + [unwrapped])[-3:]
-        return sorted(window)[len(window) // 2]
+        if self.suspect is not None and abs(candidate - self.suspect) <= CONFIRM_DEG:
+            return "ok"
+        return "outlier"
 
     def update(self, sample):
         verdict = self.check(sample)
         if sample is None:
-            self.pending, self.recent = [], []  # a gap breaks any run of agreeing samples
+            self.recent, self.suspect = [], None
             return verdict
-        unwrapped = self._unwrap(sample)
-        candidate = self._median(unwrapped)
+        unwrapped, candidate = self._candidate(sample)
+        if verdict == "outlier":
+            self.suspect = candidate
+            return verdict
         self.recent = (self.recent + [unwrapped])[-3:]
-        if self.value is None:
-            self.value = candidate
-        elif verdict == "outlier":
-            self.pending = (self.pending + [candidate])[-OUTLIER_ACCEPT:]
-        elif abs(candidate - self.value) > OUTLIER_DEG:   # accepted fast move
-            self.value, self.pending = candidate, []
-        else:
-            self.pending = []
-            self.value += SMOOTHING * (candidate - self.value)
+        self.suspect = None
+        self.last = candidate
+        self.value = candidate if self.value is None else self.value + SMOOTHING * (candidate - self.value)
         return verdict
 
 
@@ -244,6 +271,7 @@ class MirrorControl:
         self.present = None
         self.note = None
         self.source, self.operator = {}, False
+        self.fusion = Fusion()
         self.start_delay, self.not_before = start_delay, None
         self.status = "WAIT | stand ~1.5 m back, hold your right arm still"
 
@@ -320,6 +348,13 @@ class MirrorControl:
         return target
 
     # -- main entry ----------------------------------------------------------------------
+    @staticmethod
+    def measure(frame):
+        """(skeleton angles, depth angles, operator distance) for one tracker frame."""
+        arm = frame.get("human_arm") or {}
+        return (world_angles(arm.get("world_points"), arm.get("points")), depth_angles(frame),
+                operator_distance(frame))
+
     def frame(self, frame, key, captured, now):
         # Keys first: a repeated camera frame must never swallow S or G.
         if key in (ord("s"), ord("S")) and self.state != "STOPPED":
@@ -338,12 +373,13 @@ class MirrorControl:
         self.last_frame = captured
         fresh = not gap and self.clock() - captured <= MAX_GAP
 
-        arm = frame.get("human_arm") or {}
-        skeleton = world_angles(arm.get("world_points"), arm.get("points")) if fresh else None
-        depth = depth_angles(frame) if fresh else {}
-        distance = operator_distance(frame) if fresh else None
-        raw, self.source = fuse(skeleton, depth)
-        self.operator = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
+        skeleton, depth, distance = self.measure(frame) if fresh else (None, {}, None)
+        raw, self.source = self.fusion(skeleton, depth)
+        in_range = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
+        # To start, the D455 must see the operator at a working distance. While live, a
+        # missing depth reading is fine (the skeleton carries on); only a measured
+        # distance outside the range stops the motion.
+        self.operator = in_range if self.state != "LIVE" else (distance is None or in_range)
 
         # Long loss is decided before this frame can count as tracking.
         if self.state == "LIVE" and captured - self.last_good > HOLD_TO_WAIT:

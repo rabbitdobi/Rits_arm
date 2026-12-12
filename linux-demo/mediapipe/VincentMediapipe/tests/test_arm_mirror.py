@@ -77,10 +77,16 @@ class AngleTests(unittest.TestCase):
         f.update(90)
         self.assertEqual(f.update(150), "outlier")
         self.assertAlmostEqual(f.value, 90)
-        for _ in range(6):
+        for _ in range(12):
             verdict = f.update(130)
         self.assertEqual(verdict, "ok")
         self.assertAlmostEqual(f.value, 130, delta=1)
+
+    def test_filter_follows_a_fast_continuous_bend(self):
+        # Recorded on the bench: elbow 40 -> 92 deg in about one second.
+        f = AngleFilter()
+        verdicts = [f.update(v) for v in (37.7, 47.6, 68.4, 71.5, 72.9, 83.2, 76.9, 87.7, 92.3)]
+        self.assertNotIn("outlier", verdicts)
 
 
 class FusionTests(unittest.TestCase):
