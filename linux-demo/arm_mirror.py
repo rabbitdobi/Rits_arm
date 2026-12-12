@@ -104,7 +104,7 @@ class MirrorControl:
 
     def __init__(self, bus, limits, joints=(1, 2, 3, 4), signs=(1, 1, 1, 1),
                  gains=(1, 1, 1, 1), range_deg=30.0, speed_deg=20.0, set_speed=None,
-                 clock=None, goal=None, countdown=0.0):
+                 clock=None, goal=None, countdown=0.0, auto_start=False):
         import time
         self.clock = clock or time.perf_counter
         self.bus, self.limits = bus, limits
@@ -119,6 +119,9 @@ class MirrorControl:
         self.goal = dict(goal) if goal is not None else None  # torque already on if given
         self.anchor = self.zero = None
         self.countdown, self.armed_at = countdown, None
+        # Auto-start: arm the countdown from the first frame and wait as long as it takes for
+        # a steady, tracked arm. Only the very first engagement; later ones need G.
+        self.auto_start = auto_start
         self.smoothed, self.fresh = {}, set()
         self.history = []
         self.last_frame = self.last_send = self.last_valid = self.last_number = None
@@ -161,6 +164,9 @@ class MirrorControl:
         return self.clock() - captured > MAX_GAP
 
     def frame(self, frame, key, captured, now):
+        if self.auto_start:
+            self.auto_start = False
+            self.armed_at = self.clock() + self.countdown
         number = frame.get("depth", {}).get("color_frame_number")
         if number is not None and number == self.last_number:
             return  # the same camera frame delivered twice: never counts as new evidence
@@ -206,7 +212,7 @@ class MirrorControl:
             if left > 0:
                 self.status = f"Starting in {left:.0f} s: stand in place, show the whole right arm"
                 return
-            if -left > ENGAGE_WINDOW:
+            if -left > ENGAGE_WINDOW and self.anchor is not None:
                 self.armed_at = None
                 self.status = "PAUSED: arm never held still | press G to try again"
                 return

@@ -187,6 +187,17 @@ class ArmMirrorTests(unittest.TestCase):
         drive(c, [arm_frame(110)] * 60, start_t=t)
         self.assertGreater(state[3], 2048 + 150)
 
+    def test_auto_start_waits_for_tracked_still_arm(self):
+        bus, state = make_bus()
+        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
+        c = mirror(bus, limits, joints=(3,), goal=dict(state), countdown=5.0, auto_start=True)
+        lost = {"human_arm": {"arms": {"Right": {"valid": False}}}}
+        t = drive(c, [lost] * 400)                      # 20 s with nobody in view
+        self.assertFalse(c.active)
+        self.assertIn("Waiting", c.status)
+        t = drive(c, [arm_frame(90)] * 20, start_t=t)  # then a steady arm appears
+        self.assertTrue(c.active)
+
 
 if __name__ == "__main__":
     unittest.main()

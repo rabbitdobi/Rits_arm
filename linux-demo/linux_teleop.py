@@ -334,13 +334,14 @@ def run_mirror(bus, limits, args, stack):
     # ~2 degrees: the operator is holding the arm by hand at this moment.
     goal = bus.enable(bus.positions(), limits, tolerance=25)
     set_speed()
-    print("Motors locked; you can let go. In the preview window press G, then walk into place:\n"
-          "mirroring starts once your right arm is tracked and still, 5 s after G.")
+    print("Motors locked; you can let go. No key needed: walk ~1.5 m back and hold your right arm\n"
+          "still. Mirroring starts by itself once the whole right arm is tracked and steady.")
     sys.path.insert(0, str(VISION))
     from main import parse_args, run
 
     live = MirrorControl(bus, limits, args.joints, args.signs, args.gains,
-                         args.range_deg, args.speed_deg, set_speed, goal=goal, countdown=5.0)
+                         args.range_deg, args.speed_deg, set_speed, goal=goal, countdown=5.0,
+                         auto_start=True)
     run(parse_args(["--realsense", "--no-trails", "--arm-tracking"]), live=live)
     return 0
 
