@@ -60,6 +60,21 @@ case "${1:-help}" in
     camera)
         python "$VISION/main.py" --realsense --no-trails
         ;;
+    reset-camera)
+        python - <<'PY'
+import time
+import pyrealsense2 as rs
+devices = list(rs.context().query_devices())
+if not devices:
+    raise SystemExit("No RealSense camera found. Check the USB cable: lsusb | grep -i intel")
+for device in devices:
+    print("Resetting", device.get_info(rs.camera_info.name), "on USB",
+          device.get_info(rs.camera_info.usb_type_descriptor))
+    device.hardware_reset()
+time.sleep(5)
+print("Done. Now run: ./demo.sh probe")
+PY
+        ;;
     probe)
         python "$VISION/realsense_probe.py" --preview
         ;;
@@ -102,6 +117,7 @@ Usage: ./demo.sh <step>
   setup    create .venv and install dependencies (first time only)
   check    read-only XM430 check (no motion)
   probe    D455 color + depth preview
+  reset-camera  restart a stuck D455 (no frames), then try probe again
   camera   D455 hand tracking preview (no motion)
   teach    record neutral + six 20 mm poses -> calibration/bench_<time>.json
   arm      live arm mapping with the newest calibration
