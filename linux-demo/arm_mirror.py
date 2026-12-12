@@ -104,13 +104,13 @@ def world_angles(points, image_points=None):
         return [p["x"], p["y"], p["z"]]
 
     pts = {j: get(j) for j in ("Shoulder", "Elbow", "Wrist", "Index", "Pinky")}
-    if pts["Shoulder"] is None:
+    if all(v is None for v in pts.values()):
         return None
     out = dict.fromkeys(NAMES)
     s, e, w = pts["Shoulder"], pts["Elbow"], pts["Wrist"]
-    if w is not None:
+    if s is not None and w is not None:
         out["base"] = arm_heading(s, e, w)
-    if e is not None and _norm(_sub(e, s)) >= 0.08:
+    if s is not None and e is not None and _norm(_sub(e, s)) >= 0.08:
         upper = _sub(e, s)
         out["shoulder"] = math.degrees(math.atan2(-upper[1], math.hypot(upper[0], upper[2])))
         if w is not None and _norm(_sub(w, e)) >= 0.08:
@@ -223,6 +223,7 @@ ELBOW_CALIBRATION = ((25, 10.6), (35, 13.3), (45, 21.7), (55, 53.7), (65, 74.3),
                      (85, 137.8), (95, 141.9), (105, 142.7), (115, 144.4))
 ELBOW_AGREE_DEG = 35.0    # depth within this of the calibrated skeleton is trusted...
 ELBOW_DEPTH_WEIGHT = 0.75  # ...and weighted this much: it was the most accurate source
+ELBOW_OFFSET_DECAY = 0.95  # per frame without depth (~1 s to fade at 20 fps)
 
 
 def calibrated_elbow(skeleton_deg):
@@ -246,6 +247,7 @@ class Fusion:
 
     def __init__(self):
         self.diffs = {n: [] for n in FUSED}
+        self.elbow_offset = 0.0
 
     def bias(self, n):
         d = sorted(self.diffs[n])
@@ -258,11 +260,15 @@ class Fusion:
         if world.get("elbow") is not None:
             mapped = calibrated_elbow(world["elbow"])
             d = depth.get("elbow")
-            if d is not None and abs(d - mapped) <= ELBOW_AGREE_DEG:
+            if d is not None and abs(d - (mapped + self.elbow_offset)) <= ELBOW_AGREE_DEG:
                 fused["elbow"] = ELBOW_DEPTH_WEIGHT * d + (1 - ELBOW_DEPTH_WEIGHT) * mapped
                 source["elbow"] = "fused"
+                # Remember how far depth sits from the mapped skeleton right now...
+                self.elbow_offset += 0.3 * ((fused["elbow"] - mapped) - self.elbow_offset)
             else:
-                fused["elbow"], source["elbow"] = mapped, "world"
+                # ...so that losing depth does not snap the angle back (it decays instead).
+                self.elbow_offset *= ELBOW_OFFSET_DECAY
+                fused["elbow"], source["elbow"] = mapped + self.elbow_offset, "world"
         for n in FUSED:
             if n == "elbow":
                 continue
@@ -382,6 +388,7 @@ class MirrorControl:
         self.catching_up = set()  # joints returning after a long gap: they move slowly
         self.joint_good = {}      # last time each joint had a usable reading
         self.base = None          # base heading the robot follows (after band and freeze)
+        self.base_frozen = False
         self.base_steady_since = None
         self.elbow_prev = None
         self.start_delay, self.not_before = start_delay, None
@@ -395,9 +402,17 @@ class MirrorControl:
         return self.bus.fast_positions()
 
     def _hold_here(self):
-        """Stop any queued motion: command the motors to where they are now."""
-        self.present = self._positions()
-        here = {m: self.present[m] for m in self.goal}
+        """Stop any queued motion: command the motors to where they are now.
+
+        If the read fails, the last reading (or the current goal) is used so that the
+        stop command is still sent.
+        """
+        try:
+            self.present = self._positions()
+        except Exception:  # noqa: BLE001 - a failed read must not block the stop
+            pass
+        source = self.present or self.goal
+        here = {m: max(self.limits[m][0], min(self.limits[m][1], source[m])) for m in self.goal}
         if here != self.goal:
             self.bus.send_pose(here)
             self.goal = here
@@ -498,6 +513,7 @@ class MirrorControl:
         dt = now - self.elbow_prev[0] if self.elbow_prev else 0.0
         if elbow is not None:
             self.elbow_prev = (now, elbow)
+        self.base_frozen = moving
         if moving:
             self.base_steady_since = None
             return
@@ -516,7 +532,8 @@ class MirrorControl:
         for motor, name in zip(MOTORS, NAMES):
             value = self.base if name == "base" else self.filters[name].value
             if (motor not in self.joints or value is None or self.zero.get(name) is None
-                    or (fresh is not None and name not in fresh)):
+                    or (fresh is not None and name not in fresh)
+                    or (name == "base" and self.base_frozen)):  # frozen base stops now
                 target[motor] = self.goal[motor]
                 continue
             low, high = self.limits[motor]
@@ -556,7 +573,12 @@ class MirrorControl:
 
         number = frame.get("depth", {}).get("color_frame_number")
         if number is not None and number == self.last_number:
-            return  # same camera frame twice: not new evidence
+            # Same camera frame twice: not new evidence, but a stuck camera must still end LIVE.
+            if self.state == "LIVE" and captured - self.last_good > HOLD_TO_WAIT:
+                self._set("WAIT", "camera repeats the same frame")
+                self.steady = []
+                self._hold_here()
+            return
         self.last_number = number
         gap = self.last_frame is not None and not 0 < captured - self.last_frame <= MAX_GAP
         self.last_frame = captured
@@ -654,7 +676,10 @@ class MirrorControl:
                     self.goal = sent = step
                 for m in self.joints:
                     n = NAMES[m - 1]
-                    if n in self.catching_up and abs(target[m] - self.goal[m]) <= RESYNC_DONE_DEG * COUNTS_PER_DEG:
+                    # Only a joint measured this frame can be "caught up": a held joint's
+                    # target is its own goal and would otherwise look finished.
+                    if (n in self.catching_up and n in fresh_joints
+                            and abs(target[m] - self.goal[m]) <= RESYNC_DONE_DEG * COUNTS_PER_DEG):
                         self.catching_up.discard(n)
                 self.resync = bool(self.catching_up)
             self.last_send = self.clock()

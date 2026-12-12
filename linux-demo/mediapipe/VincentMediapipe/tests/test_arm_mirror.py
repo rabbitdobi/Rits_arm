@@ -415,5 +415,57 @@ class ElbowCalibrationTests(unittest.TestCase):
         self.assertGreater(calibrated_elbow(100) - calibrated_elbow(70), 40)
 
 
+class ReviewRegressionTests(IdentityElbow):
+    """Findings from the 2026-12-12 /team review."""
+
+    def test_hidden_joint_stays_in_slow_catch_up(self):
+        r = Rig(joints=(2, 3), range_deg=90).run([world(90)] * 15)
+        r.run([hide_wrist(world(90))] * 30)             # elbow gone > 1 s
+        r.run([world(140)] * 2)                          # back: catching up
+        r.run([hide_wrist(world(140))] * 3)             # hidden again briefly
+        self.assertIn("elbow", r.c.catching_up)
+        previous, biggest = r.state[3], 0
+        for _ in range(10):
+            r.run([world(140)])
+            biggest = max(biggest, abs(r.state[3] - previous))
+            previous = r.state[3]
+        self.assertLessEqual(biggest, int(30 * 0.15 * COUNTS_PER_DEG) + 1)
+
+    def test_stop_is_sent_even_if_the_position_read_fails(self):
+        r = Rig().run([world(90)] * 15)
+        r.run([world(120)] * 5)
+        r.bus.fast_positions.side_effect = RuntimeError("read timeout")
+        sends = r.bus.send_pose.call_count
+        r.c.frame(dict(world(120), depth={"color_frame_number": 99999}), ord("s"), r.t, r.t)
+        self.assertEqual(r.c.state, "STOPPED")
+        self.assertGreaterEqual(r.bus.send_pose.call_count, sends)  # no exception escaped
+
+    def test_repeated_camera_frame_ends_live(self):
+        r = Rig().run([world(90)] * 15)
+        for _ in range(25):
+            r.t += 0.07
+            r.c.frame(dict(world(90), depth={"color_frame_number": r.n}), 0xFF, r.t, r.t)
+        self.assertEqual(r.c.state, "WAIT")
+
+    def test_hidden_shoulder_keeps_wrist(self):
+        f = world(60, wrist_deg=20)
+        f["human_arm"]["world_points"]["Right_Shoulder"]["visibility"] = 0.1
+        a = world_angles(f["human_arm"]["world_points"])
+        self.assertIsNone(a["elbow"])
+        self.assertIsNotNone(a["wrist"])
+
+
+class ElbowSourceSwitchTests(unittest.TestCase):
+    def test_losing_depth_does_not_snap_the_elbow(self):
+        from arm_mirror import Fusion, calibrated_elbow
+        f = Fusion()
+        skel = {"base": 0.0, "shoulder": 0.0, "elbow": 65.0, "wrist": 0.0}
+        for _ in range(20):
+            with_depth, _ = f(skel, {"elbow": 100.0, "shoulder": 0.0})
+        without, _ = f(skel, {})
+        self.assertLess(abs(without["elbow"] - with_depth["elbow"]), 3)
+        self.assertGreater(with_depth["elbow"], calibrated_elbow(65) + 10)
+
+
 if __name__ == "__main__":
     unittest.main()

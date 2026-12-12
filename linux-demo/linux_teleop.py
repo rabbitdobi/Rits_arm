@@ -360,9 +360,16 @@ def run_mirror(bus, limits, args, stack):
     zero_path = HERE / "calibration" / "robot_zero.json"
     robot_zero = None
     if not args.relative and zero_path.exists():
-        robot_zero = json.loads(zero_path.read_text(encoding="utf-8"))["pose"]
-        print(f"Absolute mode ({zero_path.name}): shoulder, elbow and wrist copy your actual angles;\n"
-              "after you hold still the robot first moves slowly (30 deg/s) to your pose.")
+        try:
+            robot_zero = {int(k): int(v) for k, v in
+                          json.loads(zero_path.read_text(encoding="utf-8"))["pose"].items()}
+        except (ValueError, KeyError, TypeError) as exc:
+            raise DemoError(f"{zero_path} is unreadable ({exc}); run ./demo.sh zero again") from exc
+        if not all(m in robot_zero and limits[m][0] <= robot_zero[m] <= limits[m][1] for m in (2, 3, 4)):
+            raise DemoError(f"{zero_path} lacks valid poses for IDs 2-4; run ./demo.sh zero again")
+        print(f"Absolute mode ({zero_path.name}): shoulder, elbow and wrist copy your actual angles\n"
+              "(limits -60..90 / 0..140 / +-80 deg; --range-deg then applies to the base only).\n"
+              "After you hold still the robot first moves slowly (30 deg/s) to your pose.")
     else:
         print("Relative mode: joints copy your changes from the start pose"
               + ("" if args.relative else " (run ./demo.sh zero once for absolute mode)") + ".")
@@ -395,6 +402,15 @@ def run_mirror(bus, limits, args, stack):
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
           f"mirroring starts by itself. Log: {log_path}")
     from main import parse_args, run
+
+    def hold_on_exit():
+        # Whatever ends the run (Q, camera timeout, error): command the motors to stay
+        # where they are instead of finishing a queued move.
+        try:
+            live._hold_here()
+        except Exception as exc:  # noqa: BLE001
+            print(f"Could not send a hold command on exit: {exc}", file=sys.stderr)
+    stack.callback(hold_on_exit)
 
     live = MirrorControl(bus, limits, args.joints, args.signs, args.gains, args.range_deg,
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),

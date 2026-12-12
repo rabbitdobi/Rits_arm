@@ -106,9 +106,15 @@ class ArmBus:
 
     def reboot_all(self):
         """Reboot each motor: torque turns off and Present Position returns to 0..4095."""
-        for motor in JOINTS:
-            self.check(motor, "reboot", *self.packet.reboot(self.port, motor))
+        errors = []
+        for motor in JOINTS:  # try every motor even if one fails
+            try:
+                self.check(motor, "reboot", *self.packet.reboot(self.port, motor))
+            except DemoError as error:
+                errors.append(str(error))
         time.sleep(1.0)
+        if errors:
+            raise DemoError("; ".join(errors))
 
     def inspect(self):
         limits = {}
@@ -177,7 +183,7 @@ class ArmBus:
     def send_pose(self, pose):
         writer = self.sdk.GroupSyncWrite(self.port, self.packet, GOAL_POSITION, 4)
         for motor, value in pose.items():
-            if not writer.addParam(motor, list(value.to_bytes(4, "little"))):
+            if not writer.addParam(motor, list((int(value) & 0xFFFFFFFF).to_bytes(4, "little"))):
                 raise DemoError(f"Could not queue position for ID {motor:03}")
         self.check(None, "send positions", writer.txPacket(), 0)
 
