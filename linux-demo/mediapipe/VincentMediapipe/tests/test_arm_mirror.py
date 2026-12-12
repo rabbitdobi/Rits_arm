@@ -90,6 +90,28 @@ class AngleTests(unittest.TestCase):
         self.assertNotIn("outlier", verdicts)
 
 
+class OverlapTests(unittest.TestCase):
+    @staticmethod
+    def image(s, e, w, left=(0.30, 0.40)):
+        pts = {"Left_Shoulder": left, "Right_Shoulder": s, "Right_Elbow": e, "Right_Wrist": w}
+        return {n: dict(image_x=p[0], image_y=p[1], visible=True) for n, p in pts.items()}
+
+    def test_normal_arm_is_trusted(self):
+        from arm_mirror import overlapped
+        self.assertEqual(overlapped(self.image((0.55, 0.40), (0.60, 0.60), (0.58, 0.78))), set())
+
+    def test_hand_at_shoulder_holds_elbow(self):
+        from arm_mirror import overlapped
+        bad = overlapped(self.image((0.55, 0.40), (0.60, 0.60), (0.56, 0.42)))
+        self.assertIn("elbow", bad)
+        self.assertNotIn("shoulder", bad)
+
+    def test_forearm_toward_camera_holds_elbow(self):
+        from arm_mirror import overlapped
+        bad = overlapped(self.image((0.55, 0.40), (0.60, 0.60), (0.61, 0.63)))
+        self.assertIn("elbow", bad)
+
+
 class FusionTests(unittest.TestCase):
     def test_agreeing_depth_is_fused_and_wild_depth_is_ignored(self):
         f = world(80)
@@ -134,7 +156,7 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(r.c.state, "LIVE")
         self.assertLessEqual(abs(r.state[3] - 2048), 3 * COUNTS_PER_DEG)
 
-    def test_short_loss_holds_long_loss_rezeros_without_jump(self):
+    def test_short_loss_holds_long_loss_keeps_mapping_and_catches_up_slowly(self):
         r = Rig().run([world(90)] * 15)
         r.run([world(110)] * 40)
         held = r.state[3]
@@ -143,19 +165,30 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(r.state[3], held)
         r.run([{"human_arm": {}}] * 15)         # >1 s: back to WAIT
         self.assertEqual(r.c.state, "WAIT")
-        r.run([world(60)] * 15)                 # returns in a different pose: re-engage...
+        previous, biggest = r.state[3], 0
+        for _ in range(80):                     # returns at 60 deg: same mapping as before
+            r.run([world(60)])
+            biggest = max(biggest, abs(r.state[3] - previous))
+            previous = r.state[3]
         self.assertEqual(r.c.state, "LIVE")
-        self.assertEqual(r.state[3], held)      # ...without moving
-        r.run([world(70)] * 40)
-        self.assertAlmostEqual(r.state[3] - held, 10 * COUNTS_PER_DEG, delta=0.15 * 10 * COUNTS_PER_DEG)
+        self.assertAlmostEqual(r.state[3] - 2048, -30 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+        self.assertLessEqual(biggest, int(30 * 0.15 * COUNTS_PER_DEG) + 1)  # slow catch-up
+
+    def test_bench_case_flex_pause_then_extend_comes_back(self):
+        # 2026-12-12 19:55: paused with the hand at the shoulder (109 deg), then extended.
+        r = Rig(range_deg=45).run([world(75)] * 15)
+        r.run([world(100)] * 20)
+        r.run([{"human_arm": {}}] * 25)
+        r.run([world(109)] * 60)
+        r.run([world(40)] * 80)
+        self.assertAlmostEqual(r.state[3] - 2048, -35 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
 
     def test_range_is_measured_from_the_first_start_pose(self):
         r = Rig(range_deg=10).run([world(90)] * 15)
         r.run([world(120)] * 80)
         self.assertEqual(r.state[3] - 2048, int(10 * COUNTS_PER_DEG))
         r.run([{"human_arm": {}}] * 20)
-        r.run([world(60)] * 15)                 # re-engage at the limit
-        r.run([world(90)] * 80)                 # a further +30 deg cannot pass the original limit
+        r.run([world(100)] * 80)
         self.assertEqual(r.state[3] - 2048, int(10 * COUNTS_PER_DEG))
 
     def test_speed_limit(self):

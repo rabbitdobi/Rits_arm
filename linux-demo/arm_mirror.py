@@ -45,6 +45,13 @@ AGREE_DEG = 15.0          # depth and skeleton (after bias removal) within this 
 BIAS_WINDOW = 40          # recent depth-minus-skeleton differences used to estimate the bias
 FUSED = ("shoulder", "elbow")
 OPERATOR_Z = (0.7, 2.5)
+OVERLAP_SEGMENT = 0.35    # 2D upper arm or forearm shorter than this x shoulder width: overlapped
+OVERLAP_WRIST = 0.25      # 2D wrist closer to the shoulder than this x shoulder width: overlapped
+RESYNC_SPEED_DEG = 30.0   # after a pause the arm catches up to the operator this slowly
+RESYNC_DONE_DEG = 4.0
+RESUME_S = 0.25           # resuming: about this long of tracked frames...
+RESUME_FRAMES = 3
+RESUME_DEG = 20.0         # ...that agree within this (no glitch in progress)
 NAMES = ("base", "shoulder", "elbow", "wrist")
 MOTORS = (1, 2, 3, 4)
 # Landmarks each angle needs (world visibility and, where available, image visibility).
@@ -117,7 +124,43 @@ def world_angles(points, image_points=None):
             up = _sub([0.0, -1.0, 0.0], [x * -unit[1] for x in unit])
             up = [x / _norm(up) for x in up]
             out["wrist"] = math.degrees(math.atan2(_dot(hand, up), _dot(hand, unit)))
+    for name in overlapped(image_points):
+        out[name] = None
     return out
+
+
+def overlapped(image_points):
+    """Angles that cannot be trusted because the arm's joints overlap in the camera image.
+
+    With the hand at the shoulder or the forearm pointing at the camera, shoulder, elbow
+    and wrist pile up in the picture and the 3D skeleton guesses; on the bench (2026-12-12)
+    that made the elbow jump 22 -> 102 deg in 0.3 s. Lengths are relative to the 2D
+    shoulder width, so the check does not depend on distance.
+    """
+    if not image_points:
+        return set()
+
+    def xy(name):
+        p = image_points.get(name) or {}
+        x, y = p.get("image_x"), p.get("image_y")
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            return None
+        return (x * 4 / 3, y)  # 4:3 colour image: make x and y the same unit
+
+    s, e, w, other = (xy(n) for n in ("Right_Shoulder", "Right_Elbow", "Right_Wrist", "Left_Shoulder"))
+    if s is None or other is None:
+        return set()
+    width = math.dist(s, other)
+    if width < 1e-3:
+        return set()
+    bad = set()
+    if e is not None and math.dist(s, e) / width < OVERLAP_SEGMENT:
+        bad |= {"shoulder", "elbow", "wrist", "base"}
+    if e is not None and w is not None and math.dist(e, w) / width < OVERLAP_SEGMENT:
+        bad |= {"elbow", "wrist", "base"}
+    if w is not None and math.dist(s, w) / width < OVERLAP_WRIST:
+        bad |= {"elbow", "wrist", "base"}
+    return bad
 
 
 def operator_distance(frame):
@@ -274,6 +317,7 @@ class MirrorControl:
         self.note = None
         self.source, self.operator = {}, False
         self.fusion = Fusion()
+        self.resync = False
         self.start_delay, self.not_before = start_delay, None
         self.status = "WAIT | stand ~1.5 m back, hold your right arm still"
 
@@ -306,8 +350,13 @@ class MirrorControl:
         self.log(json.dumps(entry, separators=(",", ":")))
 
     def _try_engage(self, now):
-        self.steady = [(t, a) for t, a in self.steady if now - t <= STEADY_S]
-        if len(self.steady) < STEADY_MIN_FRAMES or now - self.steady[0][0] < STEADY_S * 0.75:
+        # The first start needs a steady pose (it defines the mapping). Resuming keeps the
+        # mapping, so a few consistent frames are enough and the operator can keep moving.
+        first = self.zero is None
+        window_s, min_frames, spread_deg = ((STEADY_S, STEADY_MIN_FRAMES, STEADY_DEG) if first
+                                            else (RESUME_S, RESUME_FRAMES, RESUME_DEG))
+        self.steady = [(t, a) for t, a in self.steady if now - t <= window_s]
+        if len(self.steady) < min_frames or now - self.steady[0][0] < window_s * (0.75 if first else 0.5):
             return
         zero = {}
         for n in NAMES:
@@ -319,7 +368,7 @@ class MirrorControl:
                 continue
             base = values[0]
             rel = sorted(wrap(v - base) if n == "base" else v - base for v in values)
-            if n in self.used and rel[-1] - rel[0] > STEADY_DEG:
+            if n in self.used and rel[-1] - rel[0] > spread_deg:
                 return
             zero[n] = base + rel[len(rel) // 2]  # median: one odd sample cannot set the zero
         self.present = self._positions()
@@ -327,11 +376,26 @@ class MirrorControl:
             self._set("STOPPED", "arm is away from its commanded pose")
             self.note = "STOPPED | arm is away from its commanded pose: check it, press G"
             return
-        for n in NAMES:
-            self.filters[n].reset(zero[n])
-        self.zero = zero
-        self.start = dict(self.goal)
-        self._set("LIVE", "engaged")
+        if self.zero is None:
+            # First start: this pose of the operator corresponds to the robot's start pose,
+            # for the whole run.
+            for n in NAMES:
+                self.filters[n].reset(zero[n])
+            self.zero = zero
+            self.start = dict(self.goal)
+            self.resync = False
+        else:
+            # Resuming: keep the same correspondence (re-zeroing here used to shift it by
+            # up to 47 deg and pin joints at their limit). The arm catches up slowly.
+            for n in NAMES:
+                value = zero[n]
+                if value is not None and n == "base" and self.zero.get(n) is not None:
+                    value = self.zero[n] + wrap(value - self.zero[n])
+                if value is not None and self.zero.get(n) is None:
+                    self.zero[n] = value  # first time this angle is seen: it starts here
+                self.filters[n].reset(value)
+            self.resync = True
+        self._set("LIVE", "engaged" if not self.resync else "resumed")
         self.last_send = self.clock()
         self.last_good = now
 
@@ -438,7 +502,9 @@ class MirrorControl:
                 # and never more than two steps ahead of where each motor actually is, so lost
                 # writes cannot pile up into a jump. The profile velocity caps the rest.
                 dt = min(STEP_DT_MAX, self.clock() - self.last_send)
-                limit = max(1, int(self.speed_counts * dt))
+                speed = (min(self.speed_counts, RESYNC_SPEED_DEG * COUNTS_PER_DEG) if self.resync
+                         else self.speed_counts)
+                limit = max(1, int(speed * dt))
                 step = {}
                 for m in self.goal:
                     s = self.goal[m] + max(-limit, min(limit, target[m] - self.goal[m]))
@@ -447,6 +513,9 @@ class MirrorControl:
                 if step != self.goal:
                     self.bus.send_pose(step)
                     self.goal = sent = step
+                if self.resync and all(abs(target[m] - self.goal[m]) <= RESYNC_DONE_DEG * COUNTS_PER_DEG
+                                       for m in self.joints):
+                    self.resync = False
             self.last_send = self.clock()
         self._status(raw, tracked, captured)
         self._record(captured, raw, verdicts, target, sent, skeleton, depth, distance)
@@ -459,7 +528,7 @@ class MirrorControl:
                 parts.append(f"{n[0].upper()}{v - self.zero[n]:+.0f}"
                              if v is not None and self.zero.get(n) is not None else f"{n[0].upper()}--")
             src = "fused" if "fused" in self.source.values() else "world"
-            hold = "" if tracked else " (holding)"
+            hold = " (catching up)" if self.resync else ("" if tracked else " (holding)")
             self.status = f"LIVE {' '.join(parts)} deg [{src}]{hold} | S stop, Q exit"
         elif self.state == "WAIT":
             if captured < self.not_before:
