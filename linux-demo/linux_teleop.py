@@ -213,7 +213,7 @@ def arguments():
     mirror.add_argument("--signs", default="1,1,1,1", help="Direction per ID 1-4: 1 or -1")
     mirror.add_argument("--gains", default="1,1,1,1", help="Robot degrees per human degree, per ID 1-4")
     mirror.add_argument("--range-deg", type=float, default=45.0, help="Max travel each way from the start pose")
-    mirror.add_argument("--speed-deg", type=float, default=60.0, help="Max joint speed in degrees per second")
+    mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
     run = commands.add_parser("run")
     run.add_argument("--arm-port")
     run.add_argument("--calibration", type=Path)
@@ -230,8 +230,8 @@ def arguments():
             parser.error("--joints uses IDs 1-4; --signs and --gains need four values")
         if any(v not in (1, -1) for v in args.signs) or any(not 0 < g <= 2 for g in args.gains):
             parser.error("--signs must be 1 or -1; --gains must be in (0, 2]")
-        if not 0 < args.range_deg <= 90 or not 5 <= args.speed_deg <= 90:
-            parser.error("--range-deg must be in (0, 90] and --speed-deg in [5, 90]")
+        if not 0 < args.range_deg <= 90 or not 5 <= args.speed_deg <= 180:
+            parser.error("--range-deg must be in (0, 90] and --speed-deg in [5, 180]")
     if args.command == "run":
         if not (args.arm_port or args.hand_port) or bool(args.arm_port) != bool(args.calibration):
             parser.error("run needs --hand-port and/or --arm-port with --calibration")
@@ -339,11 +339,11 @@ def run_mirror(bus, limits, args, stack):
     goal = bus.enable(bus.positions(), limits, tolerance=25)
     # Profile velocity unit is 0.229 rpm (1.374 deg/s), rounded down so the hardware cap
     # never exceeds --speed-deg. It also bounds any goal that arrives after a lost write.
-    velocity = max(4, min(66, int(args.speed_deg / 1.374)))
+    velocity = max(4, min(131, int(args.speed_deg / 1.374)))
     for motor in JOINTS:
         bus.write(motor, PROFILE_VELOCITY, velocity, 4)
-        # Unit 214.577 rev/min^2 (about 21.5 deg/s^2): 30 reaches 60 deg/s in about 0.1 s.
-        bus.write(motor, PROFILE_ACCELERATION, 30, 4)
+        # Unit 214.577 rev/min^2 (about 21.5 deg/s^2): 45 reaches 90 deg/s in about 0.1 s.
+        bus.write(motor, PROFILE_ACCELERATION, 45, 4)
 
     out_dir = VISION / "output"
     out_dir.mkdir(exist_ok=True)
