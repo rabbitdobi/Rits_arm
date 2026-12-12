@@ -52,6 +52,10 @@ RESYNC_DONE_DEG = 4.0
 RESUME_S = 0.25           # resuming: about this long of tracked frames...
 RESUME_FRAMES = 3
 RESUME_DEG = 20.0         # ...that agree within this (no glitch in progress)
+BASE_BAND_DEG = 10.0      # base follows heading changes beyond this band (ignores small drift)...
+BASE_FREEZE_ELBOW = 30.0  # ...and holds while the elbow bends faster than this (deg/s)
+BASE_SETTLE_S = 0.5       # once the heading is steady this long, the band gap closes slowly
+BASE_SETTLE_DEG_S = 10.0
 NAMES = ("base", "shoulder", "elbow", "wrist")
 MOTORS = (1, 2, 3, 4)
 # Landmarks each angle needs (world visibility and, where available, image visibility).
@@ -104,9 +108,7 @@ def world_angles(points, image_points=None):
     out = dict.fromkeys(NAMES)
     s, e, w = pts["Shoulder"], pts["Elbow"], pts["Wrist"]
     if w is not None:
-        reach = _sub(w, s)
-        if math.hypot(reach[0], reach[2]) >= MIN_YAW_REACH_M:
-            out["base"] = math.degrees(math.atan2(reach[0], -reach[2]))
+        out["base"] = arm_heading(s, e, w)
     if e is not None and _norm(_sub(e, s)) >= 0.08:
         upper = _sub(e, s)
         out["shoulder"] = math.degrees(math.atan2(-upper[1], math.hypot(upper[0], upper[2])))
@@ -161,6 +163,19 @@ def overlapped(image_points):
     if w is not None and math.dist(s, w) / width < OVERLAP_WRIST:
         bad |= {"elbow", "wrist", "base"}
     return bad
+
+
+def arm_heading(s, e, w):
+    """Left/right heading of the shoulder->wrist line (degrees, seen from above), or None.
+
+    A heading from the plane of the upper arm and forearm was tried (2026-12-12) and was
+    noisier on bench data, so the base's coupling to elbow bends is handled in the
+    controller instead (see MirrorControl._update_base).
+    """
+    reach = _sub(w, s)
+    if math.hypot(reach[0], reach[2]) < MIN_YAW_REACH_M:
+        return None
+    return math.degrees(math.atan2(reach[0], -reach[2]))
 
 
 def operator_distance(frame):
@@ -318,6 +333,9 @@ class MirrorControl:
         self.source, self.operator = {}, False
         self.fusion = Fusion()
         self.resync = False
+        self.base = None          # base heading the robot follows (after band and freeze)
+        self.base_steady_since = None
+        self.elbow_prev = None
         self.start_delay, self.not_before = start_delay, None
         self.status = "WAIT | stand ~1.5 m back, hold your right arm still"
 
@@ -395,14 +413,51 @@ class MirrorControl:
                     self.zero[n] = value  # first time this angle is seen: it starts here
                 self.filters[n].reset(value)
             self.resync = True
+        self.base = self.filters["base"].value
+        self.base_steady_since, self.elbow_prev = None, None
         self._set("LIVE", "engaged" if not self.resync else "resumed")
         self.last_send = self.clock()
         self.last_good = now
 
+    def _update_base(self, now):
+        """Base heading with a band and an elbow-motion freeze.
+
+        Bench data (2026-12-12): while only the elbow bent, the measured heading still
+        swung 25-30 deg (the upper arm turns along, and the skeleton's elbow drifts), so the
+        base wobbled with every elbow move. Full replay of two runs: band 10 deg + freeze
+        above 30 deg/s elbow speed cut the robot base's swing during elbow bends from a
+        median of 15-16 deg to about 4 deg (p75 29-36 -> ~14 deg).
+        """
+        heading, elbow = self.filters["base"].value, self.filters["elbow"].value
+        if heading is None:
+            return
+        if self.base is None:
+            self.base = heading
+            return
+        moving = False
+        if elbow is not None and self.elbow_prev is not None:
+            t0, e0 = self.elbow_prev
+            moving = now > t0 and abs(elbow - e0) / (now - t0) > BASE_FREEZE_ELBOW
+        dt = now - self.elbow_prev[0] if self.elbow_prev else 0.0
+        if elbow is not None:
+            self.elbow_prev = (now, elbow)
+        if moving:
+            self.base_steady_since = None
+            return
+        gap = heading - self.base  # the base filter is unwrapped: no +-180 flips
+        if abs(gap) > BASE_BAND_DEG:
+            self.base += gap - math.copysign(BASE_BAND_DEG, gap)
+            self.base_steady_since = None
+        elif abs(gap) > 0.5:
+            if self.base_steady_since is None:
+                self.base_steady_since = now
+            elif now - self.base_steady_since >= BASE_SETTLE_S:
+                self.base += math.copysign(min(abs(gap), BASE_SETTLE_DEG_S * dt), gap)
+
     def _target(self):
         target = {}
         for motor, name in zip(MOTORS, NAMES):
-            value = self.filters[name].value
+            value = self.base if name == "base" else self.filters[name].value
             if motor not in self.joints or value is None or self.zero.get(name) is None:
                 target[motor] = self.goal[motor]
                 continue
@@ -464,6 +519,7 @@ class MirrorControl:
                 if all(v == "ok" for v in verdicts.values()):
                     for n in NAMES:
                         self.filters[n].update(raw[n])
+                    self._update_base(captured)
                 else:  # glitch: only the offending filters learn from it; arm holds
                     for n, v in verdicts.items():
                         if v == "outlier":

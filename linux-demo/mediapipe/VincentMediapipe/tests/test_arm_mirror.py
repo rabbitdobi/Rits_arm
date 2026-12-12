@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from arm_mirror import wrap
 from arm_mirror import COUNTS_PER_DEG, AngleFilter, MirrorControl, depth_angles, fuse, operator_distance, world_angles
 
 LIMITS = {m: (0, 4095) for m in (1, 2, 3, 4)}
@@ -88,6 +89,23 @@ class AngleTests(unittest.TestCase):
         f = AngleFilter()
         verdicts = [f.update(v) for v in (37.7, 47.6, 68.4, 71.5, 72.9, 83.2, 76.9, 87.7, 92.3)]
         self.assertNotIn("outlier", verdicts)
+
+
+class BaseTests(unittest.TestCase):
+    def test_elbow_bend_with_heading_drift_does_not_turn_the_base(self):
+        r = Rig(joints=(1, 3)).run([world(40, raise_deg=-20, yaw_deg=0)] * 15)
+        self.assertEqual(r.c.state, "LIVE")
+        # elbow 40 -> 110 deg quickly while the measured heading drifts 20 deg
+        for i in range(10):
+            r.run([world(40 + 7 * (i + 1), raise_deg=-20, yaw_deg=2 * (i + 1))])
+        self.assertLessEqual(abs(r.state[1] - 2048), 3 * COUNTS_PER_DEG)
+
+    def test_deliberate_swing_turns_the_base_and_settles(self):
+        r = Rig(joints=(1, 3)).run([world(60, raise_deg=-20, yaw_deg=0)] * 15)
+        for yaw in range(0, 31, 2):
+            r.run([world(60, raise_deg=-20, yaw_deg=yaw)] * 2)
+        r.run([world(60, raise_deg=-20, yaw_deg=30)] * 60)  # hold still: the band gap closes
+        self.assertAlmostEqual(abs(r.state[1] - 2048), 30 * COUNTS_PER_DEG, delta=2.5 * COUNTS_PER_DEG)
 
 
 class OverlapTests(unittest.TestCase):
