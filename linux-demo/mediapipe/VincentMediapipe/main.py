@@ -54,6 +54,8 @@ def parse_args(argv=None):
     parser.add_argument("--arm-retarget-gain", type=positive_distance, default=DEFAULT_GAIN,
                         help="Scale wrist displacement in the four-axis preview")
     parser.add_argument("--pose-model", type=Path, default=SCRIPT_DIR.parent / "models" / "pose_landmarker_lite.task")
+    parser.add_argument("--no-hands", action="store_true",
+                        help="Skip the hand model (faster; arm tracking only)")
     parser.add_argument("--arm-smoothing-ms", type=float, default=80., help="Human-arm display filter time constant, 0 disables (raw measurements unchanged)")
     args = parser.parse_args(argv)
     if not math.isfinite(args.arm_smoothing_ms) or args.arm_smoothing_ms < 0:
@@ -254,7 +256,11 @@ def run(args, live=None):
             last_timestamp = timestamp_ms
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB,
                                 data=cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
-            result = detector.detect_for_video(mp_image, timestamp_ms)
+            if args.no_hands:  # mirror mode: the pose model alone, roughly twice the frame rate
+                from types import SimpleNamespace
+                result = SimpleNamespace(hand_landmarks=[], handedness=[], hand_world_landmarks=[])
+            else:
+                result = detector.detect_for_video(mp_image, timestamp_ms)
             index = select_right_hand(result, prefer_largest=args.realsense)
             landmarks = None if index is None else result.hand_landmarks[index]
             score = None if index is None else max(

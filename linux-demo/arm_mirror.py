@@ -26,7 +26,8 @@ import math
 import time
 
 COUNTS_PER_DEG = 4096 / 360
-INTERVAL = 0.10           # seconds between goal writes
+INTERVAL = 0.04           # minimum seconds between goal writes (in practice: every frame)
+STEP_DT_MAX = 0.15        # speed limit per write assumes at most this much elapsed time
 MAX_GAP = 0.40            # older or more widely spaced frames are not used for motion
 HOLD_TO_WAIT = 1.0        # seconds without tracking before a fresh steady start is required
 STEADY_S = 0.6            # how long the arm must be steady to engage
@@ -35,8 +36,8 @@ STEADY_DEG = 8.0          # max spread of each used angle over STEADY_S
 JUMP_DEG = 35.0           # a (median-of-3) sample this far from the previous one is a suspect...
 CONFIRM_DEG = 15.0        # ...accepted once the next sample lands within this of it (a real move)
 DEADBAND_DEG = 1.5
-SMOOTHING = 0.4           # weight of each accepted sample
-LAG_COUNTS = 40           # allowed motor lag behind the goal before the run stops
+SMOOTHING = 0.65          # weight of each accepted sample (higher = less lag)
+LAG_COUNTS = 60           # allowed motor lag behind the goal (beyond normal motion lag)
 MIN_VISIBILITY = 0.5
 MIN_YAW_REACH_M = 0.10    # horizontal reach below which yaw is undefined (arm hanging)
 WRIST_MAX_FOREARM_ELEV = 65.0  # wrist pitch undefined when the forearm is near vertical
@@ -260,7 +261,8 @@ class MirrorControl:
         self.signs = dict(zip(MOTORS, signs))
         self.gains = dict(zip(MOTORS, gains))
         self.range = int(range_deg * COUNTS_PER_DEG)                    # round inward
-        self.max_step = max(1, int(speed_deg * INTERVAL * COUNTS_PER_DEG))
+        self.speed_counts = speed_deg * COUNTS_PER_DEG  # counts per second
+        self.max_step = max(1, int(self.speed_counts * STEP_DT_MAX))
         self.goal = dict(goal)          # what the motors are commanded to now
         self.home = dict(goal)          # the +-range limit is always measured from here
         self.filters = {n: AngleFilter(circular=(n == "base")) for n in NAMES}
@@ -420,7 +422,7 @@ class MirrorControl:
         elif self.state == "LIVE" and self.clock() - self.last_send >= INTERVAL:
             self.present = self.bus.positions()
             lag = max(abs(self.present[m] - self.goal[m]) for m in self.goal)
-            if lag > LAG_COUNTS + self.max_step:
+            if lag > LAG_COUNTS + 2 * self.max_step:  # goals may lead the motor by 2 steps
                 from xm430_arm_demo import DemoError
                 raise DemoError(f"Position tracking failed: a motor lags its goal by {lag} counts")
             if not tracked or self.clock() - captured > MAX_GAP:
@@ -429,10 +431,16 @@ class MirrorControl:
                 target = self._target()
                 # Step from the last goal, but never more than one step ahead of where each
                 # motor actually is: lost writes cannot pile up into a bigger jump.
+                # Speed limit from the real time since the last write (frames are irregular),
+                # and never more than two steps ahead of where each motor actually is, so lost
+                # writes cannot pile up into a jump. The profile velocity caps the rest.
+                dt = min(STEP_DT_MAX, self.clock() - self.last_send)
+                limit = max(1, int(self.speed_counts * dt))
                 step = {}
                 for m in self.goal:
-                    s = self.goal[m] + max(-self.max_step, min(self.max_step, target[m] - self.goal[m]))
-                    step[m] = max(self.present[m] - self.max_step, min(self.present[m] + self.max_step, s))
+                    s = self.goal[m] + max(-limit, min(limit, target[m] - self.goal[m]))
+                    lead = 2 * self.max_step
+                    step[m] = max(self.present[m] - lead, min(self.present[m] + lead, s))
                 if step != self.goal:
                     self.bus.send_pose(step)
                     self.goal = sent = step
