@@ -323,8 +323,10 @@ def run(args, live=None):
                 if retarget is not None:
                     display = draw_retarget_status(display, frame["human_arm"]["robot_arm_preview"])
                 if live is not None:
-                    cv2.putText(display, live.status, (8, display.shape[0] - 12),
-                                cv2.FONT_HERSHEY_SIMPLEX, .48, (0, 230, 255), 1, cv2.LINE_AA)
+                    # Own bar below the header so it never overlaps the tracker's guidance line.
+                    cv2.rectangle(display, (0, 30), (display.shape[1], 58), (15, 15, 15), -1)
+                    cv2.putText(display, live.status, (8, 50),
+                                cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 230, 255), 1, cv2.LINE_AA)
                 if video_output is not None:
                     if recorder is None:
                         height, width = display.shape[:2]
