@@ -96,6 +96,72 @@ PY
         shift
         python linux_teleop.py mirror --arm-port "$ARM" "$@"
         ;;
+    upload)
+        # Copy new or changed logs (no video, no images) to the bench-data branch, gzipped,
+        # and push it. The branch you run code from is not touched. .uploaded records each
+        # file's size and time as uploaded, so a file that grows later is sent again.
+        manifest=.uploaded
+        touch "$manifest"
+        list=$(find "$VISION/output" calibration -maxdepth 1 -type f \
+               \( -name '*.jsonl' -o -name '*.csv' -o -name '*.json' \) 2>/dev/null | sort || true)
+        todo=()
+        stamps=()
+        for f in $list; do
+            stamp="$f $(wc -c < "$f" | tr -d ' ') $(date -r "$f" +%s)"
+            grep -qxF "$stamp" "$manifest" || { todo+=("$f"); stamps+=("$stamp"); }
+        done
+        if (( ${#todo[@]} == 0 )); then
+            echo "Nothing new to upload."
+            exit 0
+        fi
+        tmp=$(mktemp -d)
+        orphan="bench-data-new-$$"
+        cleanup() {
+            git worktree remove --force "$tmp/wt" >/dev/null 2>&1 || true
+            git branch -D "$orphan" >/dev/null 2>&1 || true
+            rm -rf "$tmp"
+        }
+        trap cleanup EXIT
+        if git ls-remote --exit-code --heads origin bench-data >/dev/null 2>&1; then
+            git fetch -q origin +refs/heads/bench-data:refs/remotes/origin/bench-data
+            git worktree add -q --detach "$tmp/wt" refs/remotes/origin/bench-data
+        else
+            git worktree add -q --detach "$tmp/wt" HEAD
+            (cd "$tmp/wt" && git checkout -q --orphan "$orphan" && git rm -rqf . )
+        fi
+        dest="$tmp/wt/runs/$(date +%Y-%m-%d)_$(hostname)/$(date +%H%M%S)"
+        mkdir -p "$dest"
+        sent=()
+        skipped=()
+        for i in "${!todo[@]}"; do
+            f="${todo[$i]}"
+            out="$dest/$(echo "$f" | sed 's#^\./##; s#/#__#g').gz"
+            gzip -c "$f" > "$out"
+            if (( $(wc -c < "$out") > 40000000 )); then
+                rm "$out"; skipped+=("$f")
+            else
+                sent+=("${stamps[$i]}")
+            fi
+        done
+        {
+            echo "uploaded: $(date -Iseconds)"
+            echo "code: $(git rev-parse --short HEAD) on $(git rev-parse --abbrev-ref HEAD)"
+            echo "machine: $(hostname), $(lsb_release -ds 2>/dev/null || uname -sr)"
+            for f in ${skipped[@]+"${skipped[@]}"}; do echo "skipped (over 40 MB gzipped): $f"; done
+        } > "$dest/UPLOAD_INFO.txt"
+        (
+            cd "$tmp/wt"
+            git add runs
+            git -c user.name="lab-linux" -c user.email="lab-linux@users.noreply.github.com" \
+                commit -q -m "Bench data $(date '+%Y-%m-%d %H:%M') from $(hostname): ${#sent[@]} files"
+            if ! git push -q origin HEAD:refs/heads/bench-data; then
+                echo "Push failed: GitHub needs a login on this machine (gh auth login, or a token)." >&2
+                exit 1
+            fi
+        )
+        if (( ${#sent[@]} )); then printf '%s\n' "${sent[@]}" >> "$manifest"; fi
+        echo "Uploaded ${#sent[@]} files to the bench-data branch (${#skipped[@]} skipped as oversized)."
+        ;;
     hand)
         need_port "$HAND"
         python linux_teleop.py run --hand-port "$HAND"
@@ -126,6 +192,7 @@ Usage: ./demo.sh <step>
   hand     Arduino five-finger output only
   both     arm + hand together
   release  turn off arm torque (support the arm first)
+  upload   push new test logs (no video) to the bench-data branch for review
 Defaults: ARM=/dev/ttyUSB0  HAND=/dev/ttyACM0  CAL=<newest calibration>
 Example:  HAND=/dev/ttyACM1 ./demo.sh both
 EOF

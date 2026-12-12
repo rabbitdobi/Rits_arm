@@ -295,16 +295,9 @@ def main():
 
 
 def run_mirror(bus, limits, args, stack):
+    from datetime import datetime
     from arm_mirror import MirrorControl
     from xm430_arm_demo import PROFILE_ACCELERATION, PROFILE_VELOCITY
-
-    def set_speed():
-        # Profile velocity unit is 0.229 rpm (1.374 deg/s). This hardware cap also bounds any
-        # goal that jumps after a dropped broadcast; 20% headroom over the software step rate.
-        velocity = max(4, min(60, round(1.2 * args.speed_deg / 1.374)))
-        for motor in JOINTS:
-            bus.write(motor, PROFILE_VELOCITY, velocity, 4)
-            bus.write(motor, PROFILE_ACCELERATION, 5, 4)
 
     if any(bus.read(motor, 64) for motor in JOINTS):  # TORQUE_ENABLE
         raise DemoError("Motors are still locked from the last run. Support the arm, run "
@@ -323,26 +316,40 @@ def run_mirror(bus, limits, args, stack):
     except (RuntimeError, OSError) as exc:
         raise DemoError(f"D455 not delivering frames ({exc}). Unplug it for 5 s, replug into a "
                         "USB 3 port, close other camera programs, then check ./demo.sh probe") from exc
-    bus.capture(limits)  # torque must be off and the arm still before we start
-    print("Mirror mode: stand ~1.5 m from the D455 so shoulder, elbow, wrist and hand are in view.\n"
+    bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
+    print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
-          f"+-{args.range_deg:g} deg from the G pose, <= {args.speed_deg:g} deg/s.")
+          f"+-{args.range_deg:g} deg from the start pose, <= {args.speed_deg:g} deg/s.")
     if input("Clear the arm's path and keep the power cutoff ready. Type MOVE: ") != "MOVE":
         return 0
     stack.callback(report_hold, bus, args.arm_port)
     input("Hold the arm still in a raised start pose. Press Enter to lock the motors there: ")
     # ~2 degrees: the operator is holding the arm by hand at this moment.
     goal = bus.enable(bus.positions(), limits, tolerance=25)
-    set_speed()
-    print("Motors locked; you can let go. No key needed: walk ~1.5 m back and hold your right arm\n"
-          "still. Mirroring starts by itself once the whole right arm is tracked and steady.")
-    sys.path.insert(0, str(VISION))
+    # Profile velocity unit is 0.229 rpm (1.374 deg/s), rounded down so the hardware cap
+    # never exceeds --speed-deg. It also bounds any goal that arrives after a lost write.
+    velocity = max(4, min(60, int(args.speed_deg / 1.374)))
+    for motor in JOINTS:
+        bus.write(motor, PROFILE_VELOCITY, velocity, 4)
+        bus.write(motor, PROFILE_ACCELERATION, 5, 4)
+
+    out_dir = VISION / "output"
+    out_dir.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    log_path = out_dir / f"mirror-{stamp}.jsonl"
+    log_file = stack.enter_context(log_path.open("x", encoding="utf-8"))
+    log_file.write(json.dumps(dict(kind="settings", version=2, joints=args.joints, signs=args.signs,
+                                   gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
+                                   start_goal=goal, limits=limits)) + "\n")
+    print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
+          f"mirroring starts by itself. Log: {log_path}")
     from main import parse_args, run
 
-    live = MirrorControl(bus, limits, args.joints, args.signs, args.gains,
-                         args.range_deg, args.speed_deg, set_speed, goal=goal, countdown=5.0,
-                         auto_start=True)
+    live = MirrorControl(bus, limits, args.joints, args.signs, args.gains, args.range_deg,
+                         args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
+                         start_delay=5.0)
     run(parse_args(["--realsense", "--no-trails", "--arm-tracking"]), live=live)
+    print(f"Mirror log saved: {log_path}. Upload with ./demo.sh upload")
     return 0
 
 

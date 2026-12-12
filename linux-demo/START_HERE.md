@@ -28,15 +28,20 @@ cd ~/Rits_arm_linux && git pull --ff-only && cd linux-demo && chmod +x demo.sh
 | Shoulder→wrist swinging left/right | 001 base |
 | Upper arm raised/lowered | 002 shoulder |
 | Elbow bend | 003 elbow |
-| Palm bent up/down from the forearm | 004 wrist pitch |
+| Hand bent up/down from the forearm | 004 wrist pitch |
 
-1. Stand about 1.5 m from the D455 so your right shoulder, elbow, wrist and hand are all in the picture. Leave the robot in a raised pose with room to move.
+Angles come from two sources checked against each other: MediaPipe's own 3D skeleton (pose world landmarks), which is smooth, and the D455's measured joint depth. For the shoulder and elbow, when the two agree within 15° they are averaged (`[fused]` in the top bar); when depth hits a clothing edge or hole the skeleton alone is used (`[world]`). Mirroring also starts only when the D455 measures your right shoulder 0.7–2.5 m away, so people in the background are ignored.
+
+1. Put the D455 at about chest height, facing the spot where you will stand, 1.2–1.5 m away. Move the terminal aside so the preview window is visible.
 2. Run `./demo.sh mirror --joints 3` first: only the elbow moves. Type `MOVE`. Hold the arm still in a raised pose with one hand and press Enter with the other: the motors lock there and you can let go.
-   No key is needed for the first start: walk about 1.5 m back and hold your right arm still. Once the whole right arm is tracked and steady (at least 5 s after the window opens), mirroring starts from the pose you are holding; that pose and the robot's pose become the zero point.
-3. Bend your elbow slowly. If the robot bends the wrong way, quit and add `--signs 1,1,-1,1` (one value per motor 1–4; -1 reverses that motor).
-4. Repeat with `--joints 2`, `--joints 1` and `--joints 4`, then use all four, e.g. `./demo.sh mirror --signs -1,1,-1,1`.
+3. Within 5 s, walk into place and hold your right arm still. Mirroring starts by itself (top bar shows `LIVE`). No key is needed.
+4. Bend your elbow slowly. If the robot bends the wrong way, quit and add `--signs 1,1,-1,1` (one value per motor 1–4; -1 reverses that motor). Repeat with `--joints 2`, `--joints 1`, `--joints 4`, then all four.
 
-Each motor stays within ±30° of its pose at G and moves at most 20°/s (`--range-deg`, `--speed-deg`; `--gains 1,1,1,0.5` scales a joint). **S** pauses, **G** re-zeros and resumes, **Q** exits. Losing the arm for more than 0.35 s, a sudden tracking jump or a camera gap pauses the robot until you press **G**. After exiting, support the arm and run `./demo.sh release`.
+Each motor stays within ±30° of its pose when the motors locked and moves at most 20°/s (`--range-deg`, `--speed-deg`; `--gains 1,1,1,0.5` scales a joint). A bad frame is ignored and the arm holds. If you leave the picture for more than 1 s, the robot holds; when you come back and stand still it resumes from where it is, without a jump. **S** stops until you press **G**; **Q** exits. After exiting, support the arm and run `./demo.sh release`.
+
+### Share test data
+
+Each mirror run writes `mediapipe/VincentMediapipe/output/mirror-<time>.jsonl` (per-frame angles, decisions and motor goals) next to the tracker's skeleton and depth logs. `./demo.sh upload` gzips everything new (no video or images) and pushes it to the `bench-data` branch under `runs/<date>_<machine>/`. Your working branch is not changed.
 
 The script activates `.venv` itself and stops if DYNAMIXEL Wizard is still running. Defaults are `ARM=/dev/ttyUSB0` and `HAND=/dev/ttyACM0`; override them for one run, for example `HAND=/dev/ttyACM1 ./demo.sh hand`. Set `CAL=file.json` to use an older calibration. The sections below explain each step.
 

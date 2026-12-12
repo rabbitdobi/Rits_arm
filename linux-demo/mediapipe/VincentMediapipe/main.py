@@ -69,6 +69,27 @@ def parse_args(argv=None):
     return args
 
 
+WORLD_JOINTS = {"Left_Shoulder": 11, "Right_Shoulder": 12, "Left_Elbow": 13, "Right_Elbow": 14,
+                "Left_Wrist": 15, "Right_Wrist": 16, "Left_Pinky": 17, "Right_Pinky": 18,
+                "Left_Index": 19, "Right_Index": 20, "Left_Hip": 23, "Right_Hip": 24}
+
+
+def world_points(landmarks):
+    """Pose world landmarks as {name: {x, y, z, visibility}} in metres, or None."""
+    if landmarks is None or len(landmarks) != 33:
+        return None
+    points = {}
+    for name, index in WORLD_JOINTS.items():
+        p = landmarks[index]
+        values = [getattr(p, k, None) for k in ("x", "y", "z")]
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
+            return None
+        vis = getattr(p, "visibility", None)
+        points[name] = dict(x=float(values[0]), y=float(values[1]), z=float(values[2]),
+                            visibility=float(vis) if isinstance(vis, (int, float)) and math.isfinite(vis) else 0.0)
+    return points
+
+
 def run(args, live=None):
     video_output = None
     if args.record is not None:
@@ -130,7 +151,9 @@ def run(args, live=None):
         if args.realsense:
             from realsense_source import RealSenseSource, DEPTH_FIELDS, write_depth_csv, restore_user_ownership, ensure_output_directory, save_depth_sample
             stack.callback(restore_user_ownership, created_paths)
-            cap = RealSenseSource() if live is None else RealSenseSource(frame_timeout_ms=350)
+            # Live control: a short camera stall just holds the arm (the controller skips stale
+            # frames); only a stall longer than this ends the run.
+            cap = RealSenseSource() if live is None else RealSenseSource(frame_timeout_ms=1500)
         else:
             cap = cv2.VideoCapture(str(args.video) if args.video is not None else args.camera)
         stack.callback(cap.release)
@@ -249,6 +272,11 @@ def run(args, live=None):
                                lambda pixel, z: cap.rs.rs2_deproject_pixel_to_point(cap.intrinsics, pixel, z))
                               if args.realsense else ())
                 frame["human_arm"] = arm_tracker.update(body_landmarks, timestamp_ms, *depth_args, hand_wrists=hand_wrists_from_result(result))
+                # MediaPipe's own metric 3D skeleton (hip-centred). Smoother than per-pixel depth
+                # and used by mirror mode for joint angles; logged for offline comparison.
+                world = (pose_result.pose_world_landmarks[pose_index]
+                         if pose_index is not None and len(pose_result.pose_world_landmarks) > pose_index else None)
+                frame["human_arm"]["world_points"] = world_points(world)
                 if retarget is not None:
                     frame["human_arm"]["robot_arm_preview"] = retarget.update(frame["human_arm"])
                 human_log.write(json.dumps(frame["human_arm"], allow_nan=False, separators=(",", ":")) + "\n")

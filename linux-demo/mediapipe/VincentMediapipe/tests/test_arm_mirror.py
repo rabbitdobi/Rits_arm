@@ -1,3 +1,4 @@
+import json
 import math
 from pathlib import Path
 import sys
@@ -5,206 +6,235 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from arm_mirror import COUNTS_PER_DEG, MirrorControl, human_angles
+from arm_mirror import COUNTS_PER_DEG, AngleFilter, MirrorControl, depth_angles, fuse, operator_distance, world_angles
+
+LIMITS = {m: (0, 4095) for m in (1, 2, 3, 4)}
 
 
-def point(xyz):
-    return dict(valid=True, X_m=xyz[0], Y_m=xyz[1], Z_m=xyz[2])
+def world(elbow_deg=90.0, raise_deg=0.0, yaw_deg=0.0, wrist_deg=0.0, vis=0.99, depth_error=0.0):
+    """Right-arm world points: upper arm raised `raise_deg`, forearm bent upward by the elbow."""
+    s = [0.0, -0.45, 0.0]
+    up, yaw = math.radians(raise_deg), math.radians(yaw_deg)
 
-
-def arm_frame(elbow_deg=90.0, raise_deg=0.0, yaw_deg=0.0, palm=True):
-    """Right arm with the upper arm raised `raise_deg` above horizontal, pointing at the camera."""
-    s = [0.0, 0.0, 1.5]
-    up = math.radians(raise_deg)
-    yaw = math.radians(yaw_deg)
-    u = [0.3 * math.cos(up) * math.sin(yaw), -0.3 * math.sin(up), -0.3 * math.cos(up) * math.cos(yaw)]
-    e = [s[i] + u[i] for i in range(3)]
-    # Forearm bends upward (toward -Y) by the elbow flexion angle within the vertical plane.
-    total = up + math.radians(elbow_deg)
-    f = [0.25 * math.cos(total) * math.sin(yaw), -0.25 * math.sin(total), -0.25 * math.cos(total) * math.cos(yaw)]
-    w = [e[i] + f[i] for i in range(3)]
-    p = [w[i] + 0.08 * f[i] / 0.25 for i in range(3)]
-    points = {"Right_Shoulder": point(s), "Right_Elbow": point(e), "Right_Wrist": point(w)}
-    arm = dict(points=points, arms={"Right": {"valid": True}})
-    return {"human_arm": dict(arm, stabilized=arm),
-            "depth": {"points": {"Palm": point(p) if palm else {"valid": False}}}}
+    def direction(elev):
+        return [math.cos(elev) * math.sin(yaw), -math.sin(elev), -math.cos(elev) * math.cos(yaw)]
+    e = [a + 0.28 * b for a, b in zip(s, direction(up))]
+    fore = direction(up + math.radians(elbow_deg))
+    w = [a + 0.25 * b for a, b in zip(e, fore)]
+    hand = direction(up + math.radians(elbow_deg + wrist_deg))
+    k = [a + 0.08 * b for a, b in zip(w, hand)]
+    pts = {"Right_Shoulder": s, "Right_Elbow": e, "Right_Wrist": w, "Right_Index": k, "Right_Pinky": k}
+    # Same arm as the D455 would measure it, 1.4 m away (optionally with an elbow depth error).
+    cam = {n: dict(valid=True, visible=True, X_m=p[0], Y_m=p[1], Z_m=p[2] + 1.4 + (depth_error if n == "Right_Elbow" else 0))
+           for n, p in pts.items() if n in ("Right_Shoulder", "Right_Elbow", "Right_Wrist")}
+    return {"human_arm": {"world_points": {n: dict(x=p[0], y=p[1], z=p[2], visibility=vis)
+                                           for n, p in pts.items()},
+                          "points": cam}}
 
 
 def make_bus(start=2048):
     bus = Mock()
     state = {m: start for m in (1, 2, 3, 4)}
     bus.positions.side_effect = lambda: dict(state)
-    bus.enable.side_effect = lambda s, limits: dict(s)
-
-    def send(pose):
-        state.update(pose)
-    bus.send_pose.side_effect = send
+    bus.send_pose.side_effect = lambda pose: state.update(pose)
     return bus, state
 
 
-CLOCK = [0.0]
-NUMBER = [0]
+class Rig:
+    def __init__(self, joints=(3,), **kw):
+        self.bus, self.state = make_bus()
+        self.t, self.n, self.lines = 0.0, 0, []
+        self.c = MirrorControl(self.bus, LIMITS, joints, goal=dict(self.state),
+                               clock=lambda: self.t, log=self.lines.append, **kw)
+
+    def run(self, frames, key_at=None, dt=0.07):
+        for i, f in enumerate(frames):
+            self.n += 1
+            f = dict(f, depth={"color_frame_number": self.n})
+            self.c.frame(f, ord("g") if key_at == i else 0xFF, self.t, self.t)
+            self.t += dt
+        return self
 
 
-def mirror(bus, limits, **kw):
-    return MirrorControl(bus, limits, clock=lambda: CLOCK[0], **kw)
-
-
-def drive(control, frames, start_t=0.0, key_at=None):
-    t = start_t
-    for i, frame in enumerate(frames):
-        key = ord("g") if key_at == i else 0xFF
-        NUMBER[0] += 1
-        frame = dict(frame, depth=dict(frame.get("depth", {}), color_frame_number=NUMBER[0]))
-        CLOCK[0] = t
-        control.frame(frame, key, t, t)
-        t += 0.05
-    return t
-
-
-class ArmMirrorTests(unittest.TestCase):
+class AngleTests(unittest.TestCase):
     def test_angles(self):
-        a = human_angles(arm_frame(elbow_deg=90, raise_deg=10, yaw_deg=20))
-        self.assertAlmostEqual(a["elbow"], 90, delta=0.5)
+        a = world_angles(world(elbow_deg=40, raise_deg=10, yaw_deg=20, wrist_deg=15)["human_arm"]["world_points"])
+        self.assertAlmostEqual(a["elbow"], 40, delta=0.5)
         self.assertAlmostEqual(a["shoulder"], 10, delta=0.5)
+        self.assertAlmostEqual(abs(a["wrist"]), 15, delta=0.5)
         self.assertIsNotNone(a["base"])
-        self.assertAlmostEqual(a["wrist"], 0, delta=0.5)
-        self.assertIsNone(human_angles({"human_arm": {"arms": {"Right": {"valid": False}}}}))
 
-    def test_g_engages_and_elbow_follows_within_limits(self):
-        bus, state = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits, joints=(3,), range_deg=30, speed_deg=20)
-        t = drive(c, [arm_frame(90)] * 8, key_at=7)
-        self.assertTrue(c.active)
-        bus.enable.assert_called_once()
-        # Bend the elbow 20 deg further and hold for 3 s.
-        drive(c, [arm_frame(110)] * 60, start_t=t)
-        self.assertAlmostEqual(state[3] - 2048, 20 * COUNTS_PER_DEG, delta=0.15 * 20 * COUNTS_PER_DEG)
-        for m in (1, 2, 4):
-            self.assertEqual(state[m], 2048)  # disabled joints hold
+    def test_low_visibility_is_unusable(self):
+        self.assertIsNone(world_angles(world(vis=0.2)["human_arm"]["world_points"]))
 
-    def test_range_and_speed_limits(self):
-        bus, state = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits, joints=(3,), range_deg=10, speed_deg=20)
-        t = drive(c, [arm_frame(60)] * 8, key_at=7)
-        previous = state[3]
-        biggest = 0
-        for i in range(80):
-            t = drive(c, [arm_frame(60 + min(30, i))], start_t=t)
-            biggest = max(biggest, abs(state[3] - previous))
-            previous = state[3]
-        self.assertLessEqual(biggest, round(20 * 0.1 * COUNTS_PER_DEG))
-        self.assertLessEqual(abs(state[3] - 2048), round(10 * COUNTS_PER_DEG))
+    def test_wrist_sign_is_consistent_between_straight_and_bent_arm(self):
+        signs = {math.copysign(1, world_angles(world(elbow_deg=e, wrist_deg=20)["human_arm"]["world_points"])["wrist"])
+                 for e in (0, 5, 17, 18, 30, 40)}
+        self.assertEqual(len(signs), 1)
 
-    def test_lost_arm_pauses_and_needs_g(self):
-        bus, state = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits)
-        t = drive(c, [arm_frame(90)] * 8, key_at=7)
-        lost = {"human_arm": {"arms": {"Right": {"valid": False}}}}
-        t = drive(c, [lost] * 10, start_t=t)
-        self.assertFalse(c.active)
-        sends = bus.send_pose.call_count
-        drive(c, [arm_frame(120)] * 20, start_t=t)
-        self.assertEqual(bus.send_pose.call_count, sends)  # no motion until G
+    def test_filter_drops_single_outlier_but_follows_real_move(self):
+        f = AngleFilter()
+        f.update(90)
+        self.assertEqual(f.update(150), "outlier")
+        self.assertAlmostEqual(f.value, 90)
+        for _ in range(6):
+            verdict = f.update(130)
+        self.assertEqual(verdict, "ok")
+        self.assertAlmostEqual(f.value, 130, delta=1)
 
-    def test_jump_pauses(self):
-        bus, _ = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits)
-        t = drive(c, [arm_frame(90)] * 8, key_at=7)
-        drive(c, [arm_frame(140)], start_t=t)
-        self.assertFalse(c.active)
 
-    def test_moving_arm_cannot_engage(self):
-        bus, _ = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits)
-        drive(c, [arm_frame(60 + 3 * i) for i in range(8)], key_at=7)
-        self.assertFalse(c.active)
-        bus.enable.assert_not_called()
+class FusionTests(unittest.TestCase):
+    def test_agreeing_depth_is_fused_and_wild_depth_is_ignored(self):
+        f = world(80)
+        skel = world_angles(f["human_arm"]["world_points"])
+        good = depth_angles(f)
+        self.assertAlmostEqual(operator_distance(f), 1.4, delta=0.15)
+        fused, src = fuse(skel, good)
+        self.assertEqual(src["elbow"], "fused")
+        bad_frame = world(80, depth_error=0.25)       # elbow depth hits a far wall edge
+        bad = depth_angles(bad_frame)
+        fused, src = fuse(skel, bad)
+        self.assertIn(src["elbow"], ("world",))
+        self.assertAlmostEqual(fused["elbow"], 80, delta=0.5)
 
+    def test_nobody_at_operator_distance_never_engages(self):
+        r = Rig()
+        far = world(90)
+        for p in far["human_arm"]["points"].values():
+            p["Z_m"] += 2.0  # 3.4 m away: someone in the background
+        r.run([far] * 40)
+        self.assertEqual(r.c.state, "WAIT")
+        self.assertIn("0.7-2.5", r.c.status)
+
+
+class MirrorTests(unittest.TestCase):
+    def test_engages_after_delay_and_follows_elbow(self):
+        r = Rig(start_delay=2.0).run([world(90)] * 20)
+        self.assertEqual(r.c.state, "WAIT")  # still inside the walk-in delay at 1.4 s
+        r.run([world(90)] * 20)
+        self.assertEqual(r.c.state, "LIVE")
+        r.run([world(110)] * 60)
+        self.assertAlmostEqual(r.state[3] - 2048, 20 * COUNTS_PER_DEG, delta=0.1 * 20 * COUNTS_PER_DEG)
+        self.assertEqual([r.state[m] for m in (1, 2, 4)], [2048] * 3)
+
+    def test_single_glitch_frames_never_stop_or_move(self):
+        r = Rig().run([world(90)] * 15)
+        self.assertEqual(r.c.state, "LIVE")
+        frames = []
+        for i in range(60):
+            frames.append(world(150) if i % 5 == 0 else world(90))  # every 5th frame is garbage
+        r.run(frames)
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertLessEqual(abs(r.state[3] - 2048), 3 * COUNTS_PER_DEG)
+
+    def test_short_loss_holds_long_loss_rezeros_without_jump(self):
+        r = Rig().run([world(90)] * 15)
+        r.run([world(110)] * 40)
+        held = r.state[3]
+        r.run([{"human_arm": {}}] * 8)          # 0.56 s lost: hold, stay LIVE
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertEqual(r.state[3], held)
+        r.run([{"human_arm": {}}] * 15)         # >1 s: back to WAIT
+        self.assertEqual(r.c.state, "WAIT")
+        r.run([world(60)] * 15)                 # returns in a different pose: re-engage...
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertEqual(r.state[3], held)      # ...without moving
+        r.run([world(70)] * 40)
+        self.assertAlmostEqual(r.state[3] - held, 10 * COUNTS_PER_DEG, delta=0.15 * 10 * COUNTS_PER_DEG)
+
+    def test_range_is_measured_from_the_first_start_pose(self):
+        r = Rig(range_deg=10).run([world(90)] * 15)
+        r.run([world(120)] * 80)
+        self.assertEqual(r.state[3] - 2048, int(10 * COUNTS_PER_DEG))
+        r.run([{"human_arm": {}}] * 20)
+        r.run([world(60)] * 15)                 # re-engage at the limit
+        r.run([world(90)] * 80)                 # a further +30 deg cannot pass the original limit
+        self.assertEqual(r.state[3] - 2048, int(10 * COUNTS_PER_DEG))
+
+    def test_speed_limit(self):
+        r = Rig(speed_deg=20).run([world(60)] * 15)
+        previous, biggest = r.state[3], 0
+        for _ in range(60):
+            r.run([world(120)])
+            biggest = max(biggest, abs(r.state[3] - previous))
+            previous = r.state[3]
+        self.assertLessEqual(biggest, int(20 * 0.1 * COUNTS_PER_DEG))
+
+    def test_s_stops_and_only_g_resumes(self):
+        r = Rig().run([world(90)] * 15)
+        r.run([world(90)], key_at=None)
+        r.c.frame(dict(world(90), depth={"color_frame_number": 999}), ord("s"), r.t, r.t)
+        r.t += .07
+        r.run([world(120)] * 40)
+        self.assertEqual(r.c.state, "STOPPED")
+        self.assertEqual(r.state[3], 2048)
+        r.run([world(120)] * 15, key_at=0)
+        self.assertEqual(r.c.state, "LIVE")
+
+    def test_unused_joint_noise_is_ignored(self):
+        frames = [world(90, raise_deg=-30, yaw_deg=(60 if i % 2 else -10)) for i in range(40)]
+        r = Rig(joints=(3,)).run(frames)
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertEqual(r.state[1], 2048)
 
     def test_duplicate_frames_are_ignored(self):
-        bus, _ = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits)
-        frame = dict(arm_frame(90))
-        frame["depth"] = dict(frame["depth"], color_frame_number=7)
-        for i in range(10):
-            CLOCK[0] = i * .05
-            c.frame(frame, ord("g") if i == 9 else 0xFF, i * .05, i * .05)
-        self.assertFalse(c.active)  # one frame repeated is not a steady pose
+        r = Rig()
+        for i in range(30):
+            r.c.frame(dict(world(90), depth={"color_frame_number": 7}), 0xFF, r.t, r.t)
+            r.t += .07
+        self.assertEqual(r.c.state, "WAIT")
 
-    def test_missing_palm_holds_wrist(self):
-        bus, state = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits, joints=(4,))
-        t = drive(c, [arm_frame(40)] * 8, key_at=7)
-        t = drive(c, [arm_frame(40)] * 2, start_t=t)
-        bent = arm_frame(40)
-        bent["depth"]["points"]["Palm"]["Z_m"] += 0.03  # palm bent within the arm plane
-        t = drive(c, [bent] * 4, start_t=t)
-        moved = state[4]
-        self.assertNotEqual(moved, 2048)
-        drive(c, [arm_frame(40, palm=False)] * 6, start_t=t)
-        self.assertEqual(state[4], moved)  # no palm: wrist holds, does not keep moving
+    def test_log_lines_are_json(self):
+        r = Rig().run([world(90)] * 15 + [world(100)] * 5)
+        entries = [json.loads(line) for line in r.lines]
+        self.assertTrue(any(e["state"] == "LIVE" for e in entries))
+        self.assertIn("raw", entries[-1])
 
-    def test_valid_frame_after_long_loss_needs_g(self):
-        bus, _ = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits)
-        t = drive(c, [arm_frame(90)] * 8, key_at=7)
-        sends = bus.send_pose.call_count
-        drive(c, [arm_frame(150)], start_t=t + 0.3)  # 0.35 s later, no invalid frames in between
-        self.assertFalse(c.active)
-        self.assertEqual(bus.send_pose.call_count, sends)
+    def test_s_on_a_duplicate_frame_still_stops_and_holds(self):
+        r = Rig().run([world(90)] * 15)
+        r.run([world(110)] * 3)
+        r.c.frame(dict(world(110), depth={"color_frame_number": r.n}), ord("s"), r.t, r.t)  # repeat
+        self.assertEqual(r.c.state, "STOPPED")
+        held = dict(r.state)
+        r.run([world(130)] * 20)
+        self.assertEqual(r.state, held)
 
-    def test_base_crossing_180_does_not_reverse(self):
-        bus, state = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits, joints=(1,), range_deg=90, speed_deg=45)
-        t = drive(c, [arm_frame(30, yaw_deg=170)] * 8, key_at=7)
-        last = state[1]
-        for yaw in list(range(170, 190, 2)) * 1:
-            t = drive(c, [arm_frame(30, yaw_deg=yaw)] * 3, start_t=t)
-            self.assertGreaterEqual((state[1] - last) * 1, -1)
-            last = state[1]
-        self.assertGreater(state[1], 2048)
+    def test_first_frame_after_long_loss_does_not_move(self):
+        r = Rig().run([world(90)] * 15)
+        sends = r.bus.send_pose.call_count
+        r.run([{"human_arm": {}}] * 15)          # 1.05 s lost
+        r.run([world(110)])
+        self.assertEqual(r.c.state, "WAIT")
+        moved = [c for c in r.bus.send_pose.call_args_list[sends:] if c.args[0][3] != 2048]
+        self.assertEqual(moved, [])
 
-    def test_prelocked_countdown_then_engages_without_enable(self):
-        bus, state = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits, joints=(3,), goal=dict(state), countdown=5.0)
-        t = drive(c, [arm_frame(90)] * 3, key_at=0)   # G pressed
-        self.assertFalse(c.active)
-        self.assertIn("Starting", c.status)
-        t = drive(c, [arm_frame(90)] * 110, start_t=t)  # 5.5 s of steady arm
-        self.assertTrue(c.active)
-        bus.enable.assert_not_called()
-        drive(c, [arm_frame(110)] * 60, start_t=t)
-        self.assertGreater(state[3], 2048 + 150)
+    def test_isolated_small_spike_does_not_move(self):
+        r = Rig().run([world(90)] * 15)
+        r.run([world(105)] + [world(90)] * 10)
+        self.assertLessEqual(abs(r.state[3] - 2048), 3)
 
-    def test_auto_start_waits_for_tracked_still_arm(self):
-        bus, state = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits, joints=(3,), goal=dict(state), countdown=5.0, auto_start=True)
-        lost = {"human_arm": {"arms": {"Right": {"valid": False}}}}
-        t = drive(c, [lost] * 400)                      # 20 s with nobody in view
-        self.assertFalse(c.active)
-        self.assertIn("Waiting", c.status)
-        t = drive(c, [arm_frame(90)] * 20, start_t=t)  # then a steady arm appears
-        self.assertTrue(c.active)
+    def test_engages_at_six_fps(self):
+        r = Rig().run([world(90)] * 12, dt=1 / 6)
+        self.assertEqual(r.c.state, "LIVE")
 
-    def test_unused_joint_jump_does_not_stop_or_disarm(self):
-        bus, state = make_bus()
-        limits = {m: (0, 4095) for m in (1, 2, 3, 4)}
-        c = mirror(bus, limits, joints=(3,), goal=dict(state), countdown=0.5, auto_start=True)
-        frames = [arm_frame(90, raise_deg=-30, yaw_deg=(60 if i % 2 else -10)) for i in range(40)]
-        drive(c, frames)  # base reading flips 70 deg every frame; elbow steady
-        self.assertTrue(c.active)
+    def test_operator_walking_too_far_holds(self):
+        r = Rig().run([world(90)] * 15)
+        far = world(120)
+        for p in far["human_arm"]["points"].values():
+            p["Z_m"] += 1.8
+        r.run([far] * 30)
+        self.assertNotEqual(r.c.state, "LIVE")
+        self.assertLessEqual(abs(r.state[3] - 2048), 3)
+
+    def test_base_yaw_past_180_does_not_reverse(self):
+        r = Rig(joints=(1,), range_deg=90, speed_deg=45)
+        r.run([world(30, raise_deg=-20, yaw_deg=150)] * 15)
+        self.assertEqual(r.c.state, "LIVE")
+        last = r.state[1]
+        for yaw in range(150, 215, 3):
+            r.run([world(30, raise_deg=-20, yaw_deg=yaw)] * 2)
+            self.assertGreaterEqual(r.state[1], last - 1)
+            last = r.state[1]
 
 
 if __name__ == "__main__":

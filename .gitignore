@@ -30,3 +30,4 @@ logs/
 
 # Per-bench arm calibrations
 linux-demo/calibration/
+linux-demo/.uploaded
