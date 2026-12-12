@@ -218,8 +218,10 @@ def arguments():
     mirror.add_argument("--range-deg", default="45",
                         help="Max travel each way from the start pose: one value, or four for IDs 1-4 "
                              "(e.g. 90,45,60,45)")
-    mirror.add_argument("--relative", action="store_true",
-                        help="Ignore calibration/robot_zero.json: copy changes from the start pose")
+    mirror.add_argument("--absolute", action="store_true",
+                        help="Copy actual shoulder/elbow/wrist angles using calibration/robot_zero.json. "
+                             "Off by default: with this table-mounted arm a hanging upper arm would "
+                             "drive the robot's shoulder into the board")
     mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
     run = commands.add_parser("run")
     run.add_argument("--arm-port")
@@ -359,7 +361,9 @@ def run_mirror(bus, limits, args, stack):
               "      Run ./demo.sh fast-usb once (asks for the computer password), then start again.")
     zero_path = HERE / "calibration" / "robot_zero.json"
     robot_zero = None
-    if not args.relative and zero_path.exists():
+    if args.absolute:
+        if not zero_path.exists():
+            raise DemoError("--absolute needs calibration/robot_zero.json: run ./demo.sh zero first")
         try:
             robot_zero = {int(k): int(v) for k, v in
                           json.loads(zero_path.read_text(encoding="utf-8"))["pose"].items()}
@@ -371,8 +375,7 @@ def run_mirror(bus, limits, args, stack):
               "(limits -60..90 / 0..140 / +-80 deg; --range-deg then applies to the base only).\n"
               "After you hold still the robot first moves slowly (30 deg/s) to your pose.")
     else:
-        print("Relative mode: joints copy your changes from the start pose"
-              + ("" if args.relative else " (run ./demo.sh zero once for absolute mode)") + ".")
+        print("Relative mode: each joint copies your changes from the start pose.")
     bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "

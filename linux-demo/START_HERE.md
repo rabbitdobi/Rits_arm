@@ -39,15 +39,15 @@ Angles come from two sources checked against each other: MediaPipe's own 3D skel
 
 Each motor stays within ±45° of its pose when the motors locked (per joint: `--range-deg 90,45,80,45` for IDs 1-4) and moves at most 90°/s by default (up to `--speed-deg 180`) (`--range-deg`, `--speed-deg`; `--gains 1,1,1,0.5` scales a joint). A bad frame is ignored and the arm holds. If you leave the picture for more than 1 s, the robot holds; when you come back and stand still it resumes from where it is, without a jump. **S** stops until you press **G**; **Q** exits. After exiting, support the arm and run `./demo.sh release`.
 
-### Absolute mode: the robot takes your arm's shape
+### Absolute mode (off by default)
 
-By default each joint copies your *changes* from the pose you hold when mirroring starts. To make a bent elbow give a bent robot elbow, record the robot's straight-arm pose once:
+By default each joint copies your *changes* from the pose you hold when mirroring starts; that is the mode for seated use. Absolute mode copies your actual angles instead. **With this table-mounted arm it is unsafe as is**: your upper arm usually hangs 26-73° below horizontal, which would drive the robot's shoulder into the board; it needs the base turned 90° and an upside-down shoulder mapping first. To try it, record the robot's straight-arm pose once:
 
 ```bash
 ./demo.sh zero
 ```
 
-Support the arm (torque is off), put the upper arm horizontal and pointing forward, the elbow straight and the wrist straight, then press Enter. This saves `calibration/robot_zero.json`. From then on `./demo.sh mirror` copies your actual shoulder, elbow and wrist angles (the base stays relative). When it starts, the robot first moves slowly (30°/s) to your pose; the top bar shows `matching your pose`. Limits: shoulder −60…90°, elbow 0…140°, wrist ±80°. `./demo.sh mirror --relative` ignores the file. Record it again if the motors are rebooted or remounted.
+Support the arm (torque is off), put the upper arm horizontal and pointing forward, the elbow straight and the wrist straight, then press Enter. This saves `calibration/robot_zero.json`. Then `./demo.sh mirror --absolute` copies your actual shoulder, elbow and wrist angles (the base stays relative). When it starts, the robot first moves slowly (30°/s) to your pose; the top bar shows `matching your pose`. Limits: shoulder −60…90°, elbow 0…140°, wrist ±80°. Record it again if the motors are rebooted or remounted.
 
 ### Share test data
 
