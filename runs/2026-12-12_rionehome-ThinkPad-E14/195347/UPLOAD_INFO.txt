@@ -1,0 +1,3 @@
+uploaded: 2026-12-12T19:53:48+09:00
+code: f0f991d on linux-teleop-demo
+machine: rionehome-ThinkPad-E14, Ubuntu 22.04.5 LTS
