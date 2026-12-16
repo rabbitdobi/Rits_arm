@@ -213,6 +213,63 @@ class BaseTests(IdentityElbow):
         self.assertLessEqual(abs(r.state[1] - 2048), 2)
 
 
+class ObstacleTests(IdentityElbow):
+    def test_shoulder_goes_down_at_most_15_deg_by_default(self):
+        r = Rig(joints=(2,), range_deg=45).run([world(60, raise_deg=0)] * 15)
+        r.run([world(60, raise_deg=-40)] * 60)
+        self.assertGreaterEqual(r.state[2], 2048 - int(15 * COUNTS_PER_DEG))
+        r.run([world(60, raise_deg=30)] * 60)               # upward keeps the full range
+        self.assertAlmostEqual(r.state[2], 2048 + 30 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+
+    def test_motor_pushing_against_something_stops_pushing(self):
+        # Bench 2026-12-16: the shoulder sat on the board at ~820 while its goal was ~520,
+        # until its overload protection cut the torque.
+        r = Rig(joints=(2,), range_deg=45, speed_deg=90, shoulder_down_deg=None)
+        obstacle = 2048 - int(10 * COUNTS_PER_DEG)
+        r.bus.send_pose.side_effect = lambda pose: r.state.update(
+            {m: (max(obstacle, v) if m == 2 else v) for m, v in pose.items()})
+        r.run([world(60, raise_deg=0)] * 15)
+        r.run([world(60, raise_deg=-40)] * 40)
+        self.assertIn(2, r.c.blocked)
+        self.assertGreaterEqual(r.c.goal[2], obstacle)       # no longer commanded into it
+        self.assertLessEqual(r.c.goal[2] - r.state[2], arm_mirror.STALL_BACKOFF + 1)
+        r.run([world(60, raise_deg=20)] * 60)                # moving away still works
+        self.assertGreater(r.state[2], 2048 + 15 * COUNTS_PER_DEG)
+
+
+    def _blocked_rig(self, obstacle_deg, drop_first_backoff=False):
+        r = Rig(joints=(2,), range_deg=45, speed_deg=90, shoulder_down_deg=None)
+        obstacle = 2048 - int(obstacle_deg * COUNTS_PER_DEG)
+        sent = []
+
+        def send(pose):
+            sent.append(dict(pose))
+            if drop_first_backoff and r.c.blocked and len([p for p in sent if p is not None]) and not r.dropped:
+                r.dropped = True     # this write never reaches the motor
+                return
+            r.state.update({m: (max(obstacle, v) if m == 2 else v) for m, v in pose.items()})
+        r.dropped = False
+        r.bus.send_pose.side_effect = send
+        return r, obstacle
+
+    def test_contact_just_short_of_the_goal_is_caught(self):
+        # Review 2026-12-16 (GPT): a ~5 deg lag stayed under the main threshold forever.
+        r, obstacle = self._blocked_rig(10)
+        r.run([world(60, raise_deg=0)] * 15)
+        r.run([world(60, raise_deg=-15)] * 60)              # goal ~15 deg down, board at 10
+        self.assertIn(2, r.c.blocked)
+        self.assertLessEqual(r.c.goal[2] - r.state[2], arm_mirror.STALL_BACKOFF + 1)
+
+    def test_lost_back_off_write_is_sent_again(self):
+        r, obstacle = self._blocked_rig(10, drop_first_backoff=True)
+        r.run([world(60, raise_deg=0)] * 15)
+        r.run([world(60, raise_deg=-40)] * 60)
+        self.assertTrue(r.dropped)
+        self.assertIn(2, r.c.blocked)
+        self.assertEqual(r.state[2], r.c.goal[2])           # the motor got the back-off after all
+        self.assertGreater(r.state[2], obstacle)
+
+
 class OverlapTests(unittest.TestCase):
     @staticmethod
     def image(s, e, w, left=(0.30, 0.40)):

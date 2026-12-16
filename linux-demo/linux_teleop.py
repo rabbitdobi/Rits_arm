@@ -223,6 +223,9 @@ def arguments():
                              "Off by default: with this table-mounted arm a hanging upper arm would "
                              "drive the robot's shoulder into the board")
     mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
+    mirror.add_argument("--shoulder-down-deg", type=float, default=15.0,
+                        help="Max shoulder (ID 002) travel downward from the start pose; the board "
+                             "is about 15-25 deg below a typical start (0 = only --range-deg)")
     run = commands.add_parser("run")
     run.add_argument("--arm-port")
     run.add_argument("--calibration", type=Path)
@@ -243,6 +246,8 @@ def arguments():
             parser.error("--signs must be 1 or -1; --gains must be in (0, 2]")
         if len(args.range_deg) != 4 or not all(0 < r <= 120 for r in args.range_deg):
             parser.error("--range-deg takes one or four values in (0, 120]")
+        if not 0 <= args.shoulder_down_deg <= 120:
+            parser.error("--shoulder-down-deg takes a value in [0, 120] (0 = only --range-deg)")
         if not 5 <= args.speed_deg <= 180:
             parser.error("--speed-deg must be in [5, 180]")
     if args.command == "run":
@@ -379,7 +384,8 @@ def run_mirror(bus, limits, args, stack):
     bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
-          f"+-{'/'.join(f'{r:g}' for r in args.range_deg)} deg from the start pose, <= {args.speed_deg:g} deg/s.")
+          f"+-{'/'.join(f'{r:g}' for r in args.range_deg)} deg from the start pose "
+          f"(shoulder down <= {args.shoulder_down_deg:g}), <= {args.speed_deg:g} deg/s.")
     input("Clear the arm's path, keep the power cutoff ready, hold the arm still in a raised\n"
           "start pose, then press Enter to lock the motors there (Ctrl+C cancels): ")
     stack.callback(report_hold, bus, args.arm_port)
@@ -400,7 +406,7 @@ def run_mirror(bus, limits, args, stack):
     log_file = stack.enter_context(log_path.open("x", encoding="utf-8"))
     log_file.write(json.dumps(dict(kind="settings", version=2, joints=args.joints, signs=args.signs,
                                    gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
-                                   robot_zero=robot_zero,
+                                   robot_zero=robot_zero, shoulder_down_deg=args.shoulder_down_deg,
                                    start_goal=goal, limits=limits)) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
           f"mirroring starts by itself. Log: {log_path}")
@@ -417,7 +423,8 @@ def run_mirror(bus, limits, args, stack):
 
     live = MirrorControl(bus, limits, args.joints, args.signs, args.gains, args.range_deg,
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
-                         start_delay=5.0, robot_zero=robot_zero)
+                         start_delay=5.0, robot_zero=robot_zero,
+                         shoulder_down_deg=args.shoulder_down_deg or None)
     run(parse_args(["--realsense", "--no-trails", "--arm-tracking", "--no-hands"]), live=live)
     print(f"Mirror log saved: {log_path}. Upload with ./demo.sh upload")
     return 0

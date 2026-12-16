@@ -55,6 +55,17 @@ RESUME_DEG = 20.0         # ...that agree within this (no glitch in progress)
 BASE_BAND_DEG = 15.0      # base follows heading changes beyond this band (ignores small drift)
 BASE_SETTLE_S = 0.5       # once the heading is steady this long, the band gap closes slowly
 BASE_SETTLE_DEG_S = 10.0
+# A motor that stays this far from its goal without moving for STALL_S is pushing against
+# something. Bench 2026-12-16: the shoulder (ID 002) stopped at ~820 counts (the board) while
+# its goal went down to ~520; it pushed there until its overload protection cut the torque.
+STALL_COUNTS = int(6 * 4096 / 360)
+STALL_S = 0.4
+STALL_MOVED = int(1.5 * 4096 / 360)   # moving less than this in STALL_S counts as not moving
+STALL_BACKOFF = int(2 * 4096 / 360)   # once blocked, stay this far off the obstacle
+STALL_LIGHT_COUNTS = int(3 * 4096 / 360)  # a smaller lag counts too if it lasts STALL_LIGHT_S
+STALL_LIGHT_S = 1.0
+STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
+SHOULDER_DOWN_DEG = 15.0  # default max shoulder travel downward (decreasing counts) from the start
 ABSOLUTE_LIMITS = {2: (-60.0, 90.0), 3: (0.0, 140.0), 4: (-80.0, 80.0)}  # robot degrees
 NAMES = ("base", "shoulder", "elbow", "wrist")
 MOTORS = (1, 2, 3, 4)
@@ -355,7 +366,7 @@ class MirrorControl:
 
     def __init__(self, bus, limits, joints=MOTORS, signs=(1, 1, 1, 1), gains=(1, 1, 1, 1),
                  range_deg=30.0, speed_deg=20.0, goal=None, clock=None, log=None, start_delay=0.0,
-                 robot_zero=None, absolute_limits=None):
+                 robot_zero=None, absolute_limits=None, shoulder_down_deg=SHOULDER_DOWN_DEG):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -375,6 +386,18 @@ class MirrorControl:
         self.max_step = max(1, int(self.speed_counts * STEP_DT_MAX))
         self.goal = dict(goal)          # what the motors are commanded to now
         self.home = dict(goal)          # the +-range limit is always measured from here
+        # Lowest goal per motor beyond the +-range: the shoulder's way down is short (the
+        # board), and a motor found pushing against something is not driven further.
+        self.floor = {m: -(1 << 31) for m in MOTORS}
+        self.ceiling = {m: 1 << 31 for m in MOTORS}
+        if shoulder_down_deg is not None and robot_zero is None:  # relative mode only
+            self.floor[2] = goal[2] - int(shoulder_down_deg * COUNTS_PER_DEG)
+        self.stall = {}                 # motor -> (time, position) when it started lagging
+        # Goals lead a motor by at most two steps, so at low speeds the lag never reaches
+        # STALL_COUNTS: scale the threshold down with them.
+        self.stall_counts = min(STALL_COUNTS, int(1.5 * self.max_step))
+        self.blocked = {}               # motor -> position where it was found stuck
+        self.resent = {}                # motor -> when its back-off goal was last sent
         self.filters = {n: AngleFilter(circular=(n == "base")) for n in NAMES}
         self.state, self.reason = "WAIT", "starting"
         self.zero = self.start = None
@@ -417,6 +440,7 @@ class MirrorControl:
             self.present = self._positions()
         except Exception:  # noqa: BLE001 - a failed read must not block the stop
             pass
+        self.stall = {}  # lag before a stop is no evidence of contact after it
         source = self.present or self.goal
         here = {m: max(self.limits[m][0], min(self.limits[m][1], source[m])) for m in self.goal}
         if here != self.goal:
@@ -433,7 +457,8 @@ class MirrorControl:
                      skeleton=r(skeleton), depth=r(depth), source=self.source,
                      operator_z=None if distance is None else round(distance, 3), verdict=verdicts,
                      filtered={n: (None if f.value is None else round(f.value, 2)) for n, f in self.filters.items()},
-                     goal=self.goal, target=target, sent=sent, present=self.present)
+                     goal=self.goal, target=target, sent=sent, present=self.present,
+                     blocked=self.blocked or None)
         self.log(json.dumps(entry, separators=(",", ":")))
 
     def _try_engage(self, now):
@@ -492,6 +517,7 @@ class MirrorControl:
         self.base = self.filters["base"].value
         self.base_steady_since, self.base_prev = None, None
         self.joining = {}
+        self.stall = {}
         self.joint_good = {n: (now if zero.get(n) is not None else float("-inf")) for n in NAMES}
         if first:
             # Only absolute joints have somewhere to travel: to the operator's actual angles.
@@ -502,6 +528,46 @@ class MirrorControl:
         self._set("LIVE", "engaged" if not self.resync else "resumed")
         self.last_send = self.clock()
         self.last_good = now
+
+    def _check_stall(self, now):
+        """Stop pushing a motor that lags its goal without moving (it is against something).
+
+        Two tiers: a lag over stall_counts for STALL_S, or over STALL_LIGHT_COUNTS for
+        STALL_LIGHT_S (contact just short of a capped goal). On the seven bench logs both
+        fired only on ID 002 at 816-830 counts, where it sits on the board. The goal backs
+        off a little and is capped on that side for the rest of the run.
+        """
+        for m in self.joints:
+            gap = self.goal[m] - self.present[m]
+            if m in self.blocked and abs(self.present[m] - self.blocked[m]) <= STALL_MOVED:
+                # Goal writes are not acknowledged: if the back-off was lost, send it again.
+                if gap and now - self.resent.get(m, float("-inf")) >= STALL_RESEND_S:
+                    self.bus.send_pose(dict(self.goal))
+                    self.resent[m] = now
+            if abs(gap) <= STALL_LIGHT_COUNTS:
+                self.stall.pop(m, None)
+                continue
+            since = self.stall.get(m)
+            direction = 1 if gap > 0 else -1
+            if since is None or since[2] != direction or abs(self.present[m] - since[1]) > STALL_MOVED:
+                self.stall[m] = (now, self.present[m], direction)  # moving, or a new push
+                continue
+            waited = now - since[0]
+            if not (waited >= STALL_LIGHT_S or (abs(gap) > self.stall_counts and waited >= STALL_S)):
+                continue
+            here = self.present[m]
+            if gap < 0:
+                self.floor[m] = max(self.floor[m], here + STALL_BACKOFF)
+            else:
+                self.ceiling[m] = min(self.ceiling[m], here - STALL_BACKOFF)
+            self.blocked[m] = here
+            self.stall.pop(m, None)
+            pose = dict(self.goal)
+            pose[m] = max(self.floor[m], min(self.ceiling[m], here))
+            pose[m] = max(self.limits[m][0], min(self.limits[m][1], pose[m]))
+            self.bus.send_pose(pose)
+            self.goal = pose
+            self.resent[m] = now
 
     def _join(self, n, sample, now):
         """Zero for a joint joining late, once its readings have been steady, else None."""
@@ -557,6 +623,7 @@ class MirrorControl:
                 lo, hi = self.abs_limits[motor]
                 angle = max(lo, min(hi, angle))
                 goal = self.robot_zero[motor] + self.signs[motor] * angle * COUNTS_PER_DEG
+                goal = max(self.floor[motor], min(self.ceiling[motor], goal))
                 target[motor] = int(max(low, min(high, round(goal))))
                 continue
             change = value - self.zero[name]  # filters are unwrapped, so no +-180 flip
@@ -565,6 +632,7 @@ class MirrorControl:
             goal = self.start[motor] + self.signs[motor] * self.gains[motor] * change * COUNTS_PER_DEG
             home = self.home[motor]
             goal = max(home - self.ranges[motor], min(home + self.ranges[motor], goal))
+            goal = max(self.floor[motor], min(self.ceiling[motor], goal))
             target[motor] = int(max(low, min(high, round(goal))))
         return target
 
@@ -679,6 +747,7 @@ class MirrorControl:
                 self.steady = []
         elif self.state == "LIVE" and self.clock() - self.last_send >= INTERVAL:
             self.present = self._positions()
+            self._check_stall(self.clock())
             lag = max(abs(self.present[m] - self.goal[m]) for m in self.goal)
             if lag > LAG_COUNTS + 2 * self.max_step:  # goals may lead the motor by 2 steps
                 from xm430_arm_demo import DemoError
@@ -724,7 +793,8 @@ class MirrorControl:
             src = "fused" if "fused" in self.source.values() else "world"
             hold = (" (matching your pose)" if self.resync and self.reason == "engaged"
                     else " (catching up)" if self.resync else ("" if tracked else " (holding)"))
-            self.status = f"LIVE {' '.join(parts)} deg [{src}]{hold} | S stop, Q exit"
+            blocked = "".join(f" ID{m:03} blocked" for m in sorted(self.blocked))
+            self.status = f"LIVE {' '.join(parts)} deg [{src}]{hold}{blocked} | S stop, Q exit"
         elif self.state == "WAIT":
             if captured < self.not_before:
                 self.status = f"WAIT | starting in {self.not_before - captured:.0f} s: walk into place"
