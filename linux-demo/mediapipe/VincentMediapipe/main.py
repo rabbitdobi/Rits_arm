@@ -243,6 +243,10 @@ def run(args, live=None):
         if args.max_frames is not None:
             print(f"Auto-save/end after {args.max_frames} processed frames; the preview will close normally.", file=sys.stderr)
         show_stabilized = True
+        mirror_view_index = 0
+        dashboard = args.right_arm_only and args.arm_tracking and live is not None
+        if dashboard:
+            from mirror_view import render_mirror
 
         while True:
             success, image = cap.read()
@@ -330,40 +334,46 @@ def run(args, live=None):
             fps = 0.9 * fps + 0.1 / max(loop_dt, 1e-6) if fps else 1 / max(loop_dt, 1e-6)
             previous_loop = time.perf_counter()
             if not args.headless or video_output is not None:
-                display = cv2.flip(image, 1)
-                if not args.no_trails:
-                    trails.update(frame)
-                    trails.draw(display, timestamp_ms)
-                if args.arm_tracking:
-                    draw_human_arm_overlay(display, frame["human_arm"], fps, show_stabilized=show_stabilized)
-                    if args.max_frames is not None:
-                        remaining_seconds=max(0,args.max_frames-frame_index)/max(fps,1.)
-                        h,w=display.shape[:2]
-                        cv2.rectangle(display,(0,h-58),(w,h-32),(20,25,20),-1)
-                        cv2.putText(display,f'Auto-save/end in ~{remaining_seconds:.0f}s | Q saves now',
-                                    (8,h-41),cv2.FONT_HERSHEY_SIMPLEX,.44,(80,210,255),1,cv2.LINE_AA)
+                if dashboard:
+                    view = ("Camera", "Depth", "Pose")[mirror_view_index]
+                    display = cap.depth_view() if view == "Depth" else cv2.flip(image, 1)
+                    display = render_mirror(display, frame["human_arm"], live, fps, elapsed_ms,
+                                            show_stabilized, view, video_output is not None)
                 else:
-                    draw_tracking(display, landmarks, frame, fps)
-                if controller is not None and not args.realsense:
-                    draw_control(display, control_frame)
-                if args.realsense:
-                    import numpy as np
-                    depth_display = cap.depth_view()
+                    display = cv2.flip(image, 1)
+                    if not args.no_trails:
+                        trails.update(frame)
+                        trails.draw(display, timestamp_ms)
                     if args.arm_tracking:
-                        draw_human_arm_depth(depth_display, frame["human_arm"], show_stabilized=show_stabilized)
+                        draw_human_arm_overlay(display, frame["human_arm"], fps, show_stabilized=show_stabilized)
+                        if args.max_frames is not None:
+                            remaining_seconds=max(0,args.max_frames-frame_index)/max(fps,1.)
+                            h,w=display.shape[:2]
+                            cv2.rectangle(display,(0,h-58),(w,h-32),(20,25,20),-1)
+                            cv2.putText(display,f'Auto-save/end in ~{remaining_seconds:.0f}s | Q saves now',
+                                        (8,h-41),cv2.FONT_HERSHEY_SIMPLEX,.44,(80,210,255),1,cv2.LINE_AA)
                     else:
-                        draw_metric_depth(depth_display, frame["depth"], frame.get("control", {}).get("flexion", {}))
-                    display = np.hstack((display, depth_display))
-                if unified is not None:
-                    import numpy as np
-                    display = np.hstack((display, draw_unified_panel(frame["targets"], unified.model, display.shape[0])))
-                if retarget is not None:
-                    display = draw_retarget_status(display, frame["human_arm"]["robot_arm_preview"])
-                if live is not None:
-                    # Own bar below the header so it never overlaps the tracker's guidance line.
-                    cv2.rectangle(display, (0, 30), (display.shape[1], 58), (15, 15, 15), -1)
-                    cv2.putText(display, live.status, (8, 50),
-                                cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 230, 255), 1, cv2.LINE_AA)
+                        draw_tracking(display, landmarks, frame, fps)
+                    if controller is not None and not args.realsense:
+                        draw_control(display, control_frame)
+                    if args.realsense:
+                        import numpy as np
+                        depth_display = cap.depth_view()
+                        if args.arm_tracking:
+                            draw_human_arm_depth(depth_display, frame["human_arm"], show_stabilized=show_stabilized)
+                        else:
+                            draw_metric_depth(depth_display, frame["depth"], frame.get("control", {}).get("flexion", {}))
+                        display = np.hstack((display, depth_display))
+                    if unified is not None:
+                        import numpy as np
+                        display = np.hstack((display, draw_unified_panel(frame["targets"], unified.model, display.shape[0])))
+                    if retarget is not None:
+                        display = draw_retarget_status(display, frame["human_arm"]["robot_arm_preview"])
+                    if live is not None:
+                        # Own bar below the header so it never overlaps the tracker's guidance line.
+                        cv2.rectangle(display, (0, 30), (display.shape[1], 58), (15, 15, 15), -1)
+                        cv2.putText(display, live.status, (8, 50),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 230, 255), 1, cv2.LINE_AA)
                 if video_output is not None:
                     if recorder is None:
                         height, width = display.shape[:2]
@@ -376,6 +386,8 @@ def run(args, live=None):
                     recorder.write(display, elapsed_ms)
             if not args.headless:
                 window_title = "Human Arm - Shoulder Elbow Wrist" if args.arm_tracking else "uHand UNO - Right Hand Motion"
+                if dashboard:
+                    window_title = "RITS | Arm Mirror"
                 cv2.imshow(window_title, display)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
@@ -386,6 +398,8 @@ def run(args, live=None):
                         stop_reason = "window_closed"
                         break
                     live.frame(frame, key, now, time.perf_counter())
+                if dashboard and args.realsense and key in (ord("d"), ord("D")):
+                    mirror_view_index = (mirror_view_index + 1) % 3
                 if args.arm_tracking and key in (ord("v"), ord("V")):
                     show_stabilized = not show_stabilized
                 if retarget is not None and key in (ord("n"), ord("N")):

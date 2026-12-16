@@ -453,6 +453,9 @@ class MirrorControl:
         self.base_prev = None     # time of the last base update (for the slow settle)
         self.joining = {}         # joint -> recent readings, while a joint with no zero yet joins
         self.start_delay, self.not_before = start_delay, None
+        self.view_verdicts = {}
+        self.view_issue = None
+        self.view_distance = None
         self.status = "WAIT | stand ~1.5 m back, hold your right arm still"
 
     # -- helpers -------------------------------------------------------------------------
@@ -480,6 +483,8 @@ class MirrorControl:
             self.goal = here
 
     def _record(self, captured, raw, verdicts, target, sent, skeleton, depth, distance):
+        self.view_verdicts = dict(verdicts)
+        self.view_distance = distance
         if self.log is None:
             return
 
@@ -708,6 +713,8 @@ class MirrorControl:
 
         number = frame.get("depth", {}).get("color_frame_number")
         if number is not None and number == self.last_number:
+            self.view_verdicts = {}
+            self.view_issue = "Camera frame repeated"
             # Same camera frame twice: not new evidence, but a stuck camera must still end LIVE.
             if self.state == "LIVE" and captured - self.last_good > HOLD_TO_WAIT:
                 self._set("WAIT", "camera repeats the same frame")
@@ -720,6 +727,7 @@ class MirrorControl:
         fresh = not gap and self.clock() - captured <= MAX_GAP
 
         skeleton, depth, distance = self.measure(frame) if fresh else (None, {}, None)
+        self.view_issue = None if fresh else "Camera frame delayed"
         self.depth_status = self.shadow_elbow = self.recovered = None
         reach = mapped_overlap = extension = None
         if fresh and (self.depth_guard or self.audit_overlap):
@@ -764,6 +772,20 @@ class MirrorControl:
             self.steady = []
             self._hold_here()
 
+        if fresh and not self.operator:
+            self.view_issue = "Move into the 0.7-2.5 m tracking zone"
+        elif fresh and raw is None:
+            self.view_issue = "Bring your right arm into view"
+        elif fresh and any(raw.get(n) is None for n in self.used):
+            points = (frame.get("human_arm") or {}).get("points") or {}
+            if overlapped(points).intersection(self.used):
+                self.view_issue = "Separate shoulder, elbow and wrist in view"
+            elif "base" in self.used and raw.get("base") is None and self.torso_compensation and self.torso is None and skeleton.get("base") is not None:
+                self.view_issue = "Keep shoulders and hips facing the camera"
+            elif "base" in self.used and raw.get("base") is None and raw.get("shoulder") is not None:
+                self.view_issue = "Lift your upper arm away from your side"
+            else:
+                self.view_issue = "Keep your full right arm in view"
         seen = {n: raw is not None and self.operator and raw[n] is not None for n in NAMES}
         verdicts, fresh_joints = {}, set()
         if self.state == "LIVE":
@@ -859,6 +881,9 @@ class MirrorControl:
                 raise DemoError(f"Position tracking failed: a motor lags its goal by {lag} counts")
             if not tracked or self.clock() - captured > MAX_GAP:
                 self._hold_here()
+                if tracked:
+                    self.view_issue = "Camera frame delayed"
+                    verdicts = {}
             else:
                 recovery = self.recovered if self.recover_elbow else None
                 target = self._target(fresh_joints if recovery is None else fresh_joints | {"elbow"}, recovery)
