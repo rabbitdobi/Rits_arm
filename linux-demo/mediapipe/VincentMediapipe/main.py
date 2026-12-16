@@ -48,6 +48,7 @@ def parse_args(argv=None):
                         help="Measured camera-to-palm distance when pressing C (default: 40 cm)")
     parser.add_argument("--unified-preview", action="store_true", help="Simulation-only fingers, wrist and arm; O/F/W/Space calibrate, R resets")
     parser.add_argument("--teleop-config", type=Path, help="Unverified simulation model JSON")
+    parser.add_argument("--log-depth-patches", action="store_true", help="Include right-arm depth patches in human-arm JSONL")
     parser.add_argument("--right-arm-only", action="store_true", help="Keep right arm and torso references only")
     parser.add_argument("--arm-tracking", action="store_true", help="Track human shoulders, elbows and wrists; sensor XYZ requires D455")
     parser.add_argument("--arm-retarget", action="store_true",
@@ -69,6 +70,8 @@ def parse_args(argv=None):
         if not args.realsense:
             parser.error("--arm-retarget requires --realsense")
         args.arm_tracking = True
+    if args.log_depth_patches and not (args.realsense and args.arm_tracking):
+        parser.error("--log-depth-patches requires --realsense and --arm-tracking")
     return args
 
 
@@ -292,7 +295,11 @@ def run(args, live=None):
                 frame["human_arm"]["world_points"] = world_points(world, right_only=args.right_arm_only)
                 if retarget is not None:
                     frame["human_arm"]["robot_arm_preview"] = retarget.update(frame["human_arm"])
-                human_log.write(json.dumps(frame["human_arm"], allow_nan=False, separators=(",", ":")) + "\n")
+                logged_arm = frame["human_arm"]
+                if args.log_depth_patches:
+                    from depth_patch import encode
+                    logged_arm = dict(logged_arm, right_depth_patch=encode(cap.raw, cap.scale, logged_arm["points"]))
+                human_log.write(json.dumps(logged_arm, allow_nan=False, separators=(",", ":")) + "\n")
                 write_human_arm_csv(human_writer, frame["human_arm"])
             if controller is not None:
                 world = None if index is None else result.hand_world_landmarks[index]

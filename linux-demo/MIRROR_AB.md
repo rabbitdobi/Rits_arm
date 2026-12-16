@@ -122,3 +122,18 @@ Run `python3 tools/replay_adaptive.py /path/to/paired-logs`. The P6 replay still
 The final 14:14:50 run had ten complete windows. Time to first hit P95 fell from 111.4 to 55.8 ms, with 20 updates for each method. Its in-gap P95 step increased from 4.987° to 5.098°. A trial that kept smoothing every frame for five frames after return caused 15 real windows to leave the band after a hit and was discarded.
 
 For 4,342 masked frames, MAE changed from 7.066° to 7.029°. Where the previous frame also has a LIVE reference, deltaMAE compares signed frame changes. quietStep measures mean absolute output movement on 1,022 frames with reference changes at most 1° (1.176° to 1.088°). fastMAE uses 967 frames with reference changes at least 5° (12.466° to 12.408°). These are noisy depth proxies. Actual occluded angle accuracy and hardware latency remain unknown. All settings were developed on these logs.
+
+## P8 local depth audit
+
+Run `python3 tools/audit_holds.py /path/to/paired-logs` for P7 holds. In 12 December runs, 1,313 initialized overlap frames had no P7 update. Among these, 829 lacked an accepted anchor within 350 ms, 295 lacked at least one valid shoulder/elbow/wrist XYZ, 283 had local depth failures and 70 had wrist depth failures. Only 27 of the latter also had a recent anchor, visible shoulder and elbow, and pose angle. Categories overlap. P7 already discards shoulder and elbow depth during overlap. Restoring wrist Z alone leaves other gates in place. No raw depth grids were available for these runs.
+
+For future capture, append `--log-depth-patches` to an existing mirror invocation, or run camera only from linux-demo with `python3 mediapipe/VincentMediapipe/main.py --realsense --arm-tracking --right-arm-only --no-hands --log-depth-patches`. Off by default. Each human-arm JSONL row gets right_depth_patch with meters_per_unit and z16le, a map of joint names to Base64 little-endian 17×17 unsigned 16-bit aligned depth arrays. Only visible right shoulder, elbow and wrist points with full neighborhoods are included. No additional RGB is stored. Existing uploads include these logs. The controller receives the original frame. Recording overhead on hardware is unmeasured.
+
+Run `python3 tools/replay_patches.py /path/to/output` with NumPy. Use separate directories for original .depth-samples folders and patch-enabled .human-arm.jsonl or .jsonl.gz files of the same sessions to avoid double counting. The audit rejects sparse, one-sided, mixed-depth and nonplanar neighborhoods. Compare local plane and median predictions against logged center-valid 3×3 medians after removing a square. Six older sessions (Nov 20 and Dec 4) supplied 535 labeled frames and 1,381 valid right-arm references.
+
+| Mask | Accepted | Plane MAE | Median MAE | Median P95 |
+| --- | ---: | ---: | ---: | ---: |
+| 3×3 | 1,360 | 0.82 mm | 0.58 mm | 2.00 mm |
+| 7×7 | 1,262 | 1.44 mm | 1.35 mm | 4.00 mm |
+
+Only 9 of 156 naturally invalid depth points yielded candidates (8 elbows and 1 wrist). Their true depths are unknown. A smooth foreground surface can hide the entire joint. This audit estimates local surface depth at existing pixels and cannot identify a fully hidden joint. No estimates drive motors. Replaying the 535 frames after converting to the compressed JSONL patch format reproduced the original statistics exactly.

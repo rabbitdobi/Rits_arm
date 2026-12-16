@@ -230,6 +230,7 @@ def arguments():
     mirror.add_argument("--depth-guard", action="store_true", help="Screen elbow depth using recent arm lengths")
     mirror.add_argument("--recover-elbow", action="store_true",
                         help="Experimental short elbow overlap recovery, relative IDs 002 and 003 only")
+    mirror.add_argument("--log-depth-patches", action="store_true", help="Log right shoulder, elbow and wrist Z16 neighborhoods for offline replay")
     mirror.add_argument("--audit-overlap", action="store_true", help="Log overlap estimates without driving motors")
     mirror.add_argument("--shoulder-floor", type=int, help="Minimum relative-mode ID 002 position in encoder counts")
     mirror.add_argument("--adaptive-shoulder", action="store_true",
@@ -458,6 +459,8 @@ def run_mirror(bus, limits, args, stack):
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)
     vision = ["--realsense", "--no-trails", "--arm-tracking", "--right-arm-only", "--no-hands"]
+    if args.log_depth_patches:
+        vision.append("--log-depth-patches")
     if not args.no_record:
         # Same timestamp as the log; ./demo.sh upload sends it to the private bench repository.
         video = out_dir / f"mirror-{stamp}.mp4"

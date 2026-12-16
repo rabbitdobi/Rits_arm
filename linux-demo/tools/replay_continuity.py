@@ -36,7 +36,7 @@ def frames(h, s, e):
         yield event["t"], r[0] == "LIVE", p, pose, angle, overlap and not r[3]
 
 
-def evaluate(rows, intr, mask, tracker_type=Continuity):
+def evaluate(rows, intr, mask, tracker_type=Continuity, on_hold=None):
     data = defaultdict(list)
     tracker = tracker_type()
     model = AKC(intr)
@@ -117,6 +117,8 @@ def evaluate(rows, intr, mask, tracker_type=Continuity):
         gap = gap or eligible
         if not eligible or (mask and angle is None):
             continue
+        if on_hold is not None and src == "hold":
+            on_hold(p, pose, model.last, t)
         data["p5_updates"].append(int(candidate is not None))
         data["p6_updates"].append(int(src in ("akc", "ray")))
         for j, key in enumerate(("p5_updates", "p6_updates")):
