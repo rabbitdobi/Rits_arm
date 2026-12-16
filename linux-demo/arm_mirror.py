@@ -25,6 +25,7 @@ import json
 import math
 import time
 
+from torso_heading import TorsoTracker
 from arm_quality import BoneQuality, damp_elbow
 
 COUNTS_PER_DEG = 4096 / 360
@@ -370,7 +371,7 @@ class MirrorControl:
                  range_deg=30.0, speed_deg=20.0, goal=None, clock=None, log=None, start_delay=0.0,
                  robot_zero=None, absolute_limits=None, shoulder_down_deg=SHOULDER_DOWN_DEG,
                  adaptive_shoulder=False, soft_return=False, shoulder_floor=None,
-                 depth_guard=False, audit_overlap=False):
+                 depth_guard=False, audit_overlap=False, torso_compensation=0.0):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -402,6 +403,11 @@ class MirrorControl:
                     or not limits[2][0] <= shoulder_floor <= min(goal[2], limits[2][1])):
                 raise ValueError("Shoulder floor requires a relative shoulder starting at or above it")
             self.floor[2] = max(self.floor[2], shoulder_floor)
+        if not 0 <= torso_compensation <= 1 or (torso_compensation and 1 not in self.joints):
+            raise ValueError("Torso compensation requires base ID 001 and a weight in [0, 1]")
+        self.torso_tracker = TorsoTracker()
+        self.torso_compensation = torso_compensation
+        self.torso = None
         self.depth_guard = depth_guard
         self.audit_overlap = audit_overlap
         self.quality = BoneQuality()
@@ -479,6 +485,8 @@ class MirrorControl:
                      filtered={n: (None if f.value is None else round(f.value, 2)) for n, f in self.filters.items()},
                      goal=self.goal, target=target, sent=sent, present=self.present,
                      blocked=self.blocked or None)
+        if self.torso_compensation:
+            entry["torso_yaw"] = self.torso
         if self.depth_guard or self.audit_overlap:
             entry.update(depth_status=self.depth_status, shadow_elbow=self.shadow_elbow)
         self.log(json.dumps(entry, separators=(",", ":")))
@@ -720,6 +728,14 @@ class MirrorControl:
                     if abs(mapped - camera) <= 15 and abs(camera - depth["elbow"]) <= 12:
                         self.shadow_elbow = round((mapped + camera) / 2, 2)
         raw, self.source = self.fusion(skeleton, depth)
+        # Keep skeleton.base in the camera frame for offline comparison. Correct
+        # before collecting the neutral window, using the same frame as arm_heading.
+        self.torso = None
+        if self.torso_compensation and fresh:
+            self.torso = self.torso_tracker.update((frame.get("human_arm") or {}).get("world_points"), captured)
+        if self.torso_compensation and raw is not None and raw["base"] is not None:
+            raw["base"] = (None if self.torso is None else
+                           wrap(raw["base"] - self.torso_compensation * self.torso))
         in_range = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
         # To start, the D455 must see the operator at a working distance. While live, a
         # missing depth reading is fine (the skeleton carries on); only a measured

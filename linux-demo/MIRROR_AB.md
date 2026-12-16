@@ -29,3 +29,29 @@ Run `python3 tools/replay_quality.py /path/to/paired-logs > /tmp/quality.csv` fo
 Across 14 paired logs, 13 reached LIVE. Out of 17,835 consecutive accepted elbow pairs, changes above 15 degrees fell from 348 to 330. Immediate reversals with both steps above 5 degrees fell from 64 to 59. No reduction in held frames was observed. These proxies include genuine rapid motions. There is no independent angle reference. The 354 shadow candidates are unvalidated. The same logs were used during tuning.
 
 The test_step_response synthetic 20 Hz step from 45 to 65 degrees reaches 90% of its filtered change at 150 ms for normal depth with either setting. With a sustained simulated 60 mm wrist depth spread, this changes from 150 to 200 ms. This measures filter response only. Compare against a separate recording with rapid bends and stationary holds before selecting live defaults.
+
+## P3 torso-relative base heading
+
+The mirror option `--torso-compensation 0.5` subtracts half the estimated torso yaw from the upper-arm yaw before neutral calibration. Zero preserves camera coordinates. One uses body-relative yaw. Only ID 001 is remapped. This is a horizontal rotation, with pitch and roll unchanged. Keep the default zero when turning the chair is intentional control input.
+
+Each right-to-left shoulder and hip axis gives a heading in the horizontal x-z plane. The tracker averages both headings, then smooths torso yaw with a 75 ms exponential time constant. Missing or low-visibility landmarks, reversed or short axes and shoulder-hip disagreement above 35 degrees invalidate that base sample. The base can join after a stable window. No camera-frame substitution occurs during dropout. The log keeps camera heading in skeleton.base, corrected heading in raw.base and smoothed torso_yaw in degrees when enabled.
+
+Run `python3 tools/replay_torso.py /path/to/paired-logs` to compare five weights on relative logs with ID 001. The P0–P2 options and simulated board match replay_quality.py. Two elbow-only recordings are skipped, and one of the remaining 12 never entered LIVE. For each category, divide summed absolute changes in commanded base angle by window count. same_dir divided by turn_n gives agreement with the camera upper-arm change, counting zero motion as a miss.
+
+These overlapping 0.92–1 s windows require all five variants to stay LIVE. Endpoint shoulder and hip yaw changes must agree within 12 degrees. The following are proxies without independent intent or motion labels.
+
+- Body turn: torso change at least 15 degrees with relative upper-arm change at most 8 degrees.
+- Arm turn: torso change at most 5 degrees and camera upper-arm change between 20 and 90 degrees.
+- Elbow bend: skeleton elbow change at least 45 degrees and relative upper-arm change at most 12 degrees.
+
+| Compensation | Body turn (245 windows) | Elbow bend (99) | Arm turn (2104) | Same direction | Base range boundary frames |
+|---|---:|---:|---:|---:|---:|
+| 0% | 8.95° | 4.89° | 17.77° | 85.74% | 3597 |
+| 25% | 8.23° | 4.58° | 17.42° | 85.79% | 3326 |
+| 50% | 7.90° | 4.41° | 17.11° | 86.12% | 2700 |
+| 75% | 8.06° | 4.36° | 16.89° | 85.50% | 2459 |
+| 100% | 8.29° | 4.49° | 16.71° | 85.60% | 2273 |
+
+All weights yielded 22,036 LIVE frames and two exits. At half compensation, frames without a fresh base update rose from 2,218 to 2,262. Pooled body-turn motion decreased, but only four of eleven active recordings improved. For example, 13:24:25 went from 14.56° to 21.13° over 14 windows. The 14:14:50 recording went from 6.10° to 4.88° over 46 windows and had no qualifying elbow-bend windows. These are tuning results, not evidence of physical accuracy.
+
+For independent validation, record separate repeated trials of chair rotation with arm fixed to torso, arm sweep with torso fixed, and elbow flexion with upper arm fixed. Compare zero and half compensation with the same camera angle and neutral pose. Review measured motor positions alongside commands.

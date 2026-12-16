@@ -225,6 +225,8 @@ def arguments():
     mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
     mirror.add_argument("--no-record", action="store_true",
                         help="Do not save the annotated camera video (output/mirror-TIME.mp4)")
+    mirror.add_argument("--torso-compensation", type=float, default=0.0,
+                        help="Fraction of torso yaw removed from ID 001 (0 camera, 1 torso)")
     mirror.add_argument("--depth-guard", action="store_true", help="Screen elbow depth using recent arm lengths")
     mirror.add_argument("--audit-overlap", action="store_true", help="Log overlap estimates without driving motors")
     mirror.add_argument("--shoulder-floor", type=int, help="Minimum relative-mode ID 002 position in encoder counts")
@@ -255,6 +257,8 @@ def arguments():
             parser.error("--signs must be 1 or -1; --gains must be in (0, 2]")
         if len(args.range_deg) != 4 or not all(0 < r <= 120 for r in args.range_deg):
             parser.error("--range-deg takes one or four values in (0, 120]")
+        if not 0 <= args.torso_compensation <= 1 or (args.torso_compensation and 1 not in args.joints):
+            parser.error("--torso-compensation needs ID 001 and a weight in [0, 1]")
         if args.shoulder_floor is not None and (args.absolute or 2 not in args.joints
                                                 or not 0 <= args.shoulder_floor <= 4095):
             parser.error("--shoulder-floor requires relative ID 002 and a value in [0, 4095]")
@@ -425,6 +429,7 @@ def run_mirror(bus, limits, args, stack):
     log_file.write(json.dumps(dict(kind="settings", version=2, joints=args.joints, signs=args.signs,
                                    gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
                                    robot_zero=robot_zero, shoulder_down_deg=args.shoulder_down_deg,
+                                   torso_compensation=args.torso_compensation,
                                    depth_guard=args.depth_guard, audit_overlap=args.audit_overlap,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
                                    start_goal=goal, limits=limits)) + "\n")
@@ -445,6 +450,7 @@ def run_mirror(bus, limits, args, stack):
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
                          start_delay=5.0, robot_zero=robot_zero,
                          shoulder_down_deg=args.shoulder_down_deg or None,
+                         torso_compensation=args.torso_compensation,
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)
     vision = ["--realsense", "--no-trails", "--arm-tracking", "--no-hands"]
