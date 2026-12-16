@@ -69,6 +69,8 @@ def validated_hand_wrists(wrists):
 def assist_hand_wrists(points,wrists,raw,scale,deproject):
     h,w=raw.shape
     for side in ('Right','Left'):
+        if side+'_Wrist' not in points:
+            continue
         p=points[side+'_Wrist'];elbow=points[side+'_Elbow'];shoulder=points[side+'_Shoulder']
         x,y=p['predicted_image_x'],p['predicted_image_y']
         # Do not rescue hidden/outside or weakly identified body joints. The hand
@@ -129,7 +131,8 @@ def capture_guidance(points,arms):
 
 
 class HumanArmTracker:
-    def __init__(self,smoothing_ms=80):
+    def __init__(self,smoothing_ms=80,right_only=False):
+        self.sides=("Right",) if right_only else ("Right","Left")
         self.timestamp=None
         self.stabilizer=ArmStabilizer(smoothing_ms)
         self.quality=ArmQuality()
@@ -143,6 +146,8 @@ class HumanArmTracker:
             landmarks=None
         points={}
         for name,index in ARM_JOINTS.items():
+            if name in ("Left_Wrist","Left_Elbow") and "Left" not in self.sides:
+                continue
             p=None if landmarks is None else landmarks[index]
             ok=p is not None and visible(p)
             point=dict(visible=ok,visibility=None,presence=None,image_x=None,image_y=None,
@@ -180,7 +185,7 @@ class HumanArmTracker:
             points[name]=point
         if raw is not None and deproject is not None:
             assist_hand_wrists(points,validated_hand_wrists(hand_wrists or []),raw,scale,deproject)
-        arms={side:arm_geometry(points,side) for side in ('Right','Left')}
+        arms={side:arm_geometry(points,side) for side in self.sides}
         frame=dict(schema_version=1,timestamp_ms=t,units='m',coordinate_frame='d455_color_optical' if raw is not None else None,
                     source='pose_image_landmarks_and_aligned_depth' if raw is not None else 'pose_image_landmarks_only',
                     tracked=any(p['visible'] for p in points.values()),points=points,
@@ -200,7 +205,7 @@ def stabilize_frame(frame,stabilizer):
             for joint in ('Shoulder','Elbow','Wrist'):
                 inputs[side+'_'+joint].update(valid=False,X_m=None,Y_m=None,Z_m=None)
     filtered=stabilizer.update(inputs,frame['timestamp_ms'])
-    arms={side:arm_geometry(filtered['points'],side) for side in ('Right','Left')}
+    arms={side:arm_geometry(filtered['points'],side) for side in frame['arms']}
     for side,raw_arm in frame['arms'].items():
         if not raw_arm['valid']:
             arms[side].update(valid=False,reason='raw_geometry_unavailable',elbow_flexion_deg=None,

@@ -228,6 +228,8 @@ def arguments():
     mirror.add_argument("--torso-compensation", type=float, default=0.0,
                         help="Fraction of torso yaw removed from ID 001 (0 camera, 1 torso)")
     mirror.add_argument("--depth-guard", action="store_true", help="Screen elbow depth using recent arm lengths")
+    mirror.add_argument("--recover-elbow", action="store_true",
+                        help="Experimental short elbow overlap recovery, relative IDs 002 and 003 only")
     mirror.add_argument("--audit-overlap", action="store_true", help="Log overlap estimates without driving motors")
     mirror.add_argument("--shoulder-floor", type=int, help="Minimum relative-mode ID 002 position in encoder counts")
     mirror.add_argument("--adaptive-shoulder", action="store_true",
@@ -259,6 +261,8 @@ def arguments():
             parser.error("--range-deg takes one or four values in (0, 120]")
         if not 0 <= args.torso_compensation <= 1 or (args.torso_compensation and 1 not in args.joints):
             parser.error("--torso-compensation needs ID 001 and a weight in [0, 1]")
+        if args.recover_elbow and (args.absolute or not {2, 3}.issubset(args.joints)):
+            parser.error("--recover-elbow requires relative mode with both IDs 002 and 003")
         if args.shoulder_floor is not None and (args.absolute or 2 not in args.joints
                                                 or not 0 <= args.shoulder_floor <= 4095):
             parser.error("--shoulder-floor requires relative ID 002 and a value in [0, 4095]")
@@ -430,7 +434,7 @@ def run_mirror(bus, limits, args, stack):
                                    gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
                                    robot_zero=robot_zero, shoulder_down_deg=args.shoulder_down_deg,
                                    torso_compensation=args.torso_compensation,
-                                   depth_guard=args.depth_guard, audit_overlap=args.audit_overlap,
+                                   depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
                                    start_goal=goal, limits=limits)) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
@@ -451,9 +455,9 @@ def run_mirror(bus, limits, args, stack):
                          start_delay=5.0, robot_zero=robot_zero,
                          shoulder_down_deg=args.shoulder_down_deg or None,
                          torso_compensation=args.torso_compensation,
-                         depth_guard=args.depth_guard, audit_overlap=args.audit_overlap,
+                         depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)
-    vision = ["--realsense", "--no-trails", "--arm-tracking", "--no-hands"]
+    vision = ["--realsense", "--no-trails", "--arm-tracking", "--right-arm-only", "--no-hands"]
     if not args.no_record:
         # Same timestamp as the log; ./demo.sh upload sends it to the private bench repository.
         video = out_dir / f"mirror-{stamp}.mp4"

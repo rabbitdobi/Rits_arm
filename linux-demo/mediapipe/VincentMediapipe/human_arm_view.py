@@ -32,6 +32,8 @@ def pixel(point,width,height):
 def skeleton(image,frame,labels=False,muted=False):
     h,w=image.shape[:2]
     for side,color in COLORS.items():
+        if side+'_Wrist' not in frame['points']:
+            continue
         color=(95,100,95) if muted else color
         names=[side+'_'+j for j in ('Shoulder','Elbow','Wrist')]
         for a,b in zip(names,names[1:]):
@@ -78,7 +80,9 @@ def draw_human_arm_depth(image,frame,show_stabilized=True):
     skeleton(canvas,frame,muted=bool(filtered))
     if filtered:
         skeleton(canvas,filtered)
-    cv2.rectangle(canvas,(0,0),(640,370),(18,23,20),-1)
+    single='Left' not in frame['arms']
+    bottom=220 if single else 370
+    cv2.rectangle(canvas,(0,0),(640,bottom),(18,23,20),-1)
     def label(s,y,color=(220,235,220),size=.48):
         cv2.putText(canvas,s,(12,y),cv2.FONT_HERSHEY_SIMPLEX,size,color,1,cv2.LINE_AA)
     label('HUMAN ARM MEASUREMENTS | NOT ROBOT TARGETS',23,(90,235,255),.57)
@@ -89,6 +93,8 @@ def draw_human_arm_depth(image,frame,show_stabilized=True):
         availability='Right depth availability: warming up'
     label(availability+' | RAW XYZ metres',47,size=.43)
     for side,start in (('Right',75),('Left',220)):
+        if side not in frame['arms']:
+            continue
         arm=frame['arms'][side]
         valid=sum(frame['points'][side+'_'+j]['valid'] for j in ('Shoulder','Elbow','Wrist'))
         label(f'{side} arm: sensor depth {valid}/3   Joint       X         Y         Z',start,COLORS[side],.43)
@@ -106,6 +112,10 @@ def draw_human_arm_depth(image,frame,show_stabilized=True):
         else:
             reasons=','.join(dict.fromkeys(frame['points'][side+'_'+j]['reason'] for j in ('Shoulder','Elbow','Wrist') if not frame['points'][side+'_'+j]['valid']))
             label('No 3D angle: '+(reasons or arm['reason']),start+94,(100,180,255),.42)
+    if single:
+        label('RIGHT ARM ONLY  |  Depth in metres',212,(110,245,110),.43)
+        image[:]=cv2.resize(canvas,(w,h))
+        return
     label(frame.get('capture_guidance',{}).get('message','Keep full arm in view.'),390,(90,210,255),.43)
     label('Camera sees clothing/skin surface; no anatomical accuracy claim.',413,size=.44)
     ms=frame.get('stabilized',{}).get('settings',{}).get('smoothing_ms',0)

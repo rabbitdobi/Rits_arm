@@ -25,8 +25,9 @@ import json
 import math
 import time
 
+from elbow_recovery import ElbowRecovery, reach_angle
 from torso_heading import TorsoTracker
-from arm_quality import BoneQuality, damp_elbow
+from mirror_depth_quality import BoneQuality, damp_elbow
 
 COUNTS_PER_DEG = 4096 / 360
 INTERVAL = 0.04           # minimum seconds between goal writes (in practice: every frame)
@@ -371,7 +372,7 @@ class MirrorControl:
                  range_deg=30.0, speed_deg=20.0, goal=None, clock=None, log=None, start_delay=0.0,
                  robot_zero=None, absolute_limits=None, shoulder_down_deg=SHOULDER_DOWN_DEG,
                  adaptive_shoulder=False, soft_return=False, shoulder_floor=None,
-                 depth_guard=False, audit_overlap=False, torso_compensation=0.0):
+                 depth_guard=False, audit_overlap=False, torso_compensation=0.0, recover_elbow=False):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -409,7 +410,12 @@ class MirrorControl:
         self.torso_compensation = torso_compensation
         self.torso = None
         self.depth_guard = depth_guard
-        self.audit_overlap = audit_overlap
+        if recover_elbow and (robot_zero is not None or not {2, 3}.issubset(self.joints)):
+            raise ValueError("Elbow recovery requires relative shoulder and elbow control")
+        self.recover_elbow = recover_elbow
+        self.recovery = ElbowRecovery()
+        self.recovered = None
+        self.audit_overlap = audit_overlap or recover_elbow
         self.quality = BoneQuality()
         self.depth_status = None
         self.shadow_elbow = None
@@ -488,7 +494,8 @@ class MirrorControl:
         if self.torso_compensation:
             entry["torso_yaw"] = self.torso
         if self.depth_guard or self.audit_overlap:
-            entry.update(depth_status=self.depth_status, shadow_elbow=self.shadow_elbow)
+            entry.update(depth_status=self.depth_status, shadow_elbow=self.shadow_elbow,
+                         recovered_elbow=self.recovered)
         self.log(json.dumps(entry, separators=(",", ":")))
 
     def _try_engage(self, now):
@@ -551,6 +558,7 @@ class MirrorControl:
         self.base_steady_since, self.base_prev = None, None
         self.joining = {}
         self.stall = {}
+        self.recovery = ElbowRecovery()
         self.interrupted.clear()
         self.returned_at.clear()
         self.joint_good = {n: (now if zero.get(n) is not None else float("-inf")) for n in NAMES}
@@ -644,10 +652,12 @@ class MirrorControl:
             elif now - self.base_steady_since >= BASE_SETTLE_S:
                 self.base += math.copysign(min(abs(gap), BASE_SETTLE_DEG_S * min(dt, STEP_DT_MAX)), gap)
 
-    def _target(self, fresh=None):
+    def _target(self, fresh=None, recovery=None):
         target = {}
         for motor, name in zip(MOTORS, NAMES):
             value = self.base if name == "base" else self.filters[name].value
+            if name == "elbow" and recovery is not None:
+                value = recovery
             if (motor not in self.joints or value is None or self.zero.get(name) is None
                     or (fresh is not None and name not in fresh)):
                 target[motor] = self.goal[motor]
@@ -710,22 +720,28 @@ class MirrorControl:
         fresh = not gap and self.clock() - captured <= MAX_GAP
 
         skeleton, depth, distance = self.measure(frame) if fresh else (None, {}, None)
-        self.depth_status = self.shadow_elbow = None
+        self.depth_status = self.shadow_elbow = self.recovered = None
+        reach = mapped_overlap = extension = None
         if fresh and (self.depth_guard or self.audit_overlap):
             arm = frame.get("human_arm") or {}
             points = arm.get("points") or {}
             visible = (skeleton or {}).get("elbow") is not None
             in_view = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
             self.depth_status = self.quality.inspect(points, visible and in_view)
-            if (self.audit_overlap and in_view and not visible and self.depth_status == "ok"
+            if (self.audit_overlap and in_view and not visible and self.depth_status in ("ok", "length")
                     and overlapped(points) == {"elbow", "wrist"} and "elbow" in depth):
-                # Audit only. This estimate never enters fusion or the motor path.
+                # Keep overlap evidence separate from measured tracking and fusion.
                 world = world_angles(arm.get("world_points")) or {}
                 current = depth_angles({"human_arm": {"points": points}})
                 if world.get("elbow") is not None and "elbow" in current:
                     camera = current["elbow"]
                     mapped = calibrated_elbow(world["elbow"])
-                    if abs(mapped - camera) <= 15 and abs(camera - depth["elbow"]) <= 12:
+                    mapped_overlap = mapped
+                    reach = reach_angle(self.quality.history, points)
+                    if self.depth_status == "length":
+                        extension = self.recovery.near_extension(points, mapped, camera, depth["elbow"])
+                    if (self.depth_status == "ok" and abs(mapped - camera) <= 15
+                            and abs(camera - depth["elbow"]) <= 12):
                         self.shadow_elbow = round((mapped + camera) / 2, 2)
         raw, self.source = self.fusion(skeleton, depth)
         # Keep skeleton.base in the camera frame for offline comparison. Correct
@@ -809,6 +825,15 @@ class MirrorControl:
                 self._update_base(captured)
         tracked_all = all(seen[n] for n in self.required)
         tracked = bool(fresh_joints & set(self.used)) if self.state == "LIVE" else tracked_all
+        if self.audit_overlap and self.state == "LIVE" and 3 in self.joints:
+            if "elbow" in fresh_joints:
+                self.recovery.observe(captured, self.filters["elbow"].value, points)
+            elif (self.operator and "shoulder" in fresh_joints and self.zero.get("elbow") is not None
+                  and "elbow" not in self.catching_up and self.robot_zero is None):
+                self.recovered = self.recovery.estimate(
+                    captured, self.shadow_elbow if extension is None else extension, reach, mapped_overlap)
+            else:
+                self.recovery.pending = None
         if tracked:
             self.last_good = captured
 
@@ -835,7 +860,10 @@ class MirrorControl:
             if not tracked or self.clock() - captured > MAX_GAP:
                 self._hold_here()
             else:
-                target = self._target(fresh_joints)
+                recovery = self.recovered if self.recover_elbow else None
+                target = self._target(fresh_joints if recovery is None else fresh_joints | {"elbow"}, recovery)
+                if recovery is not None:
+                    verdicts["elbow"] = "overlap_estimate"
                 # Speed limit from the real time since the last write (frames are irregular),
                 # and never more than two steps ahead of where each motor actually is, so lost
                 # writes cannot pile up into a jump. The profile velocity caps the rest.
@@ -843,7 +871,7 @@ class MirrorControl:
                 step = {}
                 for m in self.goal:
                     name = NAMES[m - 1]
-                    slow = name in self.catching_up
+                    slow = name in self.catching_up or (name == "elbow" and recovery is not None)
                     speed = min(self.speed_counts, RESYNC_SPEED_DEG * COUNTS_PER_DEG) if slow else self.speed_counts
                     age = captured - self.returned_at.get(name, -math.inf)
                     if age < 0.08:
@@ -887,6 +915,8 @@ class MirrorControl:
             hold = (" (matching your pose)" if self.resync and self.reason == "engaged"
                     else " (catching up)" if self.resync else ("" if tracked else " (holding)"))
             blocked = "".join(f" ID{m:03} blocked" for m in sorted(self.blocked))
+            if self.recover_elbow and self.recovered is not None:
+                src = f"elbow estimate {self.recovered:.0f}"
             self.status = f"LIVE {' '.join(parts)} deg [{src}]{hold}{blocked} | S stop, Q exit"
         elif self.state == "WAIT":
             if captured < self.not_before:

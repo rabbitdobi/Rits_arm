@@ -1,6 +1,6 @@
 import unittest
 from test_arm_mirror import Rig, world, hide_wrist
-from arm_quality import BoneQuality, damp_elbow
+from mirror_depth_quality import BoneQuality, damp_elbow
 
 
 class QualityTests(unittest.TestCase):

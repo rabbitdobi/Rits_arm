@@ -48,6 +48,7 @@ def parse_args(argv=None):
                         help="Measured camera-to-palm distance when pressing C (default: 40 cm)")
     parser.add_argument("--unified-preview", action="store_true", help="Simulation-only fingers, wrist and arm; O/F/W/Space calibrate, R resets")
     parser.add_argument("--teleop-config", type=Path, help="Unverified simulation model JSON")
+    parser.add_argument("--right-arm-only", action="store_true", help="Keep right arm and torso references only")
     parser.add_argument("--arm-tracking", action="store_true", help="Track human shoulders, elbows and wrists; sensor XYZ requires D455")
     parser.add_argument("--arm-retarget", action="store_true",
                         help="Preview four robot axes from D455 arm tracking; N recenters")
@@ -76,12 +77,14 @@ WORLD_JOINTS = {"Left_Shoulder": 11, "Right_Shoulder": 12, "Left_Elbow": 13, "Ri
                 "Left_Index": 19, "Right_Index": 20, "Left_Hip": 23, "Right_Hip": 24}
 
 
-def world_points(landmarks):
+def world_points(landmarks, right_only=False):
     """Pose world landmarks as {name: {x, y, z, visibility}} in metres, or None."""
     if landmarks is None or len(landmarks) != 33:
         return None
     points = {}
     for name, index in WORLD_JOINTS.items():
+        if right_only and name in ("Left_Elbow", "Left_Wrist", "Left_Index", "Left_Pinky"):
+            continue
         p = landmarks[index]
         values = [getattr(p, k, None) for k in ("x", "y", "z")]
         if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
@@ -180,7 +183,7 @@ def run(args, live=None):
                 min_pose_detection_confidence=.6, min_pose_presence_confidence=.6,
                 min_tracking_confidence=.6)
             pose_detector = stack.enter_context(mp.tasks.vision.PoseLandmarker.create_from_options(pose_options))
-            arm_tracker = HumanArmTracker(smoothing_ms=args.arm_smoothing_ms)
+            arm_tracker = HumanArmTracker(smoothing_ms=args.arm_smoothing_ms, right_only=args.right_arm_only)
         if not args.headless:
             stack.callback(cv2.destroyAllWindows)
         if args.realsense:
@@ -282,7 +285,7 @@ def run(args, live=None):
                 # and used by mirror mode for joint angles; logged for offline comparison.
                 world = (pose_result.pose_world_landmarks[pose_index]
                          if pose_index is not None and len(pose_result.pose_world_landmarks) > pose_index else None)
-                frame["human_arm"]["world_points"] = world_points(world)
+                frame["human_arm"]["world_points"] = world_points(world, right_only=args.right_arm_only)
                 if retarget is not None:
                     frame["human_arm"]["robot_arm_preview"] = retarget.update(frame["human_arm"])
                 human_log.write(json.dumps(frame["human_arm"], allow_nan=False, separators=(",", ":")) + "\n")
