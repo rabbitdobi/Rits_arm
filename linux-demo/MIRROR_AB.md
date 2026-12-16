@@ -102,3 +102,23 @@ Run `python3 tools/replay_continuity.py /path/to/paired-logs`. Both streams use 
 On those 122 windows P6 differed from the returning raw readings by 6.56° on average. Six never came within 3° in five frames. Among the other 116, P95 time to first enter that band was 193.8 ms. P5 snaps to the reading immediately. This measures smoothing delay, not end-to-end hardware latency. The final 14:14:50 run had 14 vs 20 updates in 90 overlap frames, three sustained runs each and 62.56° vs 24° P95 first steps over 32 returns.
 
 On 4,342 scoreable masked frames P5 and P6 had 1,969 and 2,741 updates, with mean absolute angle errors of 7.278° and 7.066°. A slower initial prototype reached 10.086°. These settings were tuned on the same logs. Larger in-gap steps can reflect either motion or noise. Real occluded angles are unknown. Keep P6 offline until a second viewpoint and actual command traces can confirm motion and lag.
+
+## P7 motion-adaptive angle replay
+
+Run `python3 tools/replay_adaptive.py /path/to/paired-logs`. The P6 replay still produces the same CSV on all 12 logs. The P7 class is offline only. It estimates velocity from prior outputs with a 240°/s clamp and clears motion history on holds or gaps over 100 ms. It uses a one-step forecast only with a current accepted estimate, never moving beyond that estimate. A ray fallback gets less weight than confirmed AKC at low speeds. Larger changes and faster motion raise the weight. On return, two consecutive measurements agreeing within 12° allow faster catch-up. Steps while catching up remain capped at 24°. Once caught up, ordinary measurements pass through, so later steps may exceed that value.
+
+| Real overlap, development logs | P6 | P7 |
+| --- | ---: | ---: |
+| Updates in 1,542 frames | 228 | 229 |
+| In-gap absolute step P95 | 3.755° | 3.420° |
+| First step P95 over 322 returns | 24° | 24° |
+| Peak step P95 over 122 five-frame windows | 24.932° | 25.101° |
+| Mean difference from returning raw readings | 6.558° | 5.793° |
+| Time to first reach ±3°, P95 among hits | 193.8 ms | 159.4 ms |
+| No hit within five frames | 6 | 1 |
+| Outside ±3° at frame five | 7 | 1 |
+| Left ±3° after a hit within the window | 3 | 0 |
+
+The final 14:14:50 run had ten complete windows. Time to first hit P95 fell from 111.4 to 55.8 ms, with 20 updates for each method. Its in-gap P95 step increased from 4.987° to 5.098°. A trial that kept smoothing every frame for five frames after return caused 15 real windows to leave the band after a hit and was discarded.
+
+For 4,342 masked frames, MAE changed from 7.066° to 7.029°. Where the previous frame also has a LIVE reference, deltaMAE compares signed frame changes. quietStep measures mean absolute output movement on 1,022 frames with reference changes at most 1° (1.176° to 1.088°). fastMAE uses 967 frames with reference changes at least 5° (12.466° to 12.408°). These are noisy depth proxies. Actual occluded angle accuracy and hardware latency remain unknown. All settings were developed on these logs.

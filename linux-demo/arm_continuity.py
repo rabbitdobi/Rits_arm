@@ -74,14 +74,72 @@ class Continuity:
                     source = "ray"
                 else:
                     return self.value, "hold"
+        return self.advance(target, source, dt, speed)
+
+    def advance(self, target, source, dt, speed):
         step = speed * dt
         delta = target - self.value
-        if measurement is not None:
+        if source == "return":
             step = max(step, min(24.0, abs(delta) * min(1.0, dt / 0.078)))
         if abs(delta) <= step:
             self.value = target
-            if measurement is not None:
+            if source == "return":
                 self.rejoining = False
         else:
             self.value += step if delta > 0 else -step
+        return self.value, source
+
+
+class AdaptiveContinuity(Continuity):
+    """P7. Predict only with current image support, never on a hold."""
+
+    def __init__(self):
+        super().__init__()
+        self.velocity = 0.0
+        self.previous_measurement = None
+
+    def update(self, t, measurement, confirmed=None, fallback=None):
+        elapsed = t - self.time if self.time is not None else 0.0
+        if elapsed > 0.1:
+            self.velocity = 0.0
+            self.previous_measurement = None
+        old = self.value
+        value, source = super().update(t, measurement, confirmed, fallback)
+        self.previous_measurement = measurement
+        if source == "hold":
+            self.velocity = 0.0
+        elif old is not None and 0 < elapsed <= 0.1:
+            v = max(-240, min(240, (value - old) / elapsed))
+            self.velocity = 0.6 * v + 0.4 * self.velocity
+        return value, source
+
+    def advance(self, target, source, dt, speed):
+        delta = target - self.value
+        if source == "return":
+            # A second consistent depth reading allows faster catch-up.
+            consistent = (
+                self.previous_measurement is not None
+                and abs(target - self.previous_measurement) <= 12
+            )
+            rate = 480 if consistent else 300
+            step = min(
+                24.0, max(rate * dt, abs(delta) * dt / (0.045 if consistent else 0.078))
+            )
+            if abs(delta) <= step:
+                self.rejoining = False
+                self.value = target
+            else:
+                self.value += step if delta > 0 else -step
+        else:
+            # Blend a bounded one-step forecast with the current candidate.
+            prior = self.velocity * dt
+            if prior * delta <= 0:
+                prior = 0.0
+            prior = max(-abs(delta), min(abs(delta), prior))
+            gain = 0.88 if source == "akc" else 0.68
+            gain += min(1.0, max(abs(self.velocity) / 120, (abs(delta) - 3) / 5)) * (
+                1 - gain
+            )
+            change = prior + gain * (delta - prior)
+            self.value += max(-speed * dt, min(speed * dt, change))
         return self.value, source

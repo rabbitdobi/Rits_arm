@@ -36,9 +36,9 @@ def frames(h, s, e):
         yield event["t"], r[0] == "LIVE", p, pose, angle, overlap and not r[3]
 
 
-def evaluate(rows, intr, mask):
+def evaluate(rows, intr, mask, tracker_type=Continuity):
     data = defaultdict(list)
-    tracker = Continuity()
+    tracker = tracker_type()
     model = AKC(intr)
     prior = base = None
     gap = False
@@ -50,7 +50,7 @@ def evaluate(rows, intr, mask):
         ):
             streak = [0, 0]
         if not live:
-            tracker = Continuity()
+            tracker = tracker_type()
             model = AKC(intr)
             prior = base = None
             gap = False
@@ -80,6 +80,13 @@ def evaluate(rows, intr, mask):
                     data["lag_deg"].extend(x[2] for x in post)
                     hit = next((x[3] for x in post if x[2] <= 3), None)
                     data["unsettled"].append(int(hit is None))
+                    data["end_miss"].append(int(post[-1][2] > 3))
+                    data["rebound"].append(
+                        int(
+                            hit is not None
+                            and any(x[3] > hit and x[2] > 3 for x in post)
+                        )
+                    )
                     if hit is not None:
                         data["ms"].append(1000 * hit)
                     post = []
@@ -117,6 +124,13 @@ def evaluate(rows, intr, mask):
             data[key + "_streak"].append(streak[j])
         data["jump5"].append(abs(base - before))
         data["jump6"].append(abs(out - old))
+        if mask and i > 0 and rows[i - 1][4] is not None and rows[i - 1][1]:
+            change = angle - rows[i - 1][4]
+            data["delta_error"].append(abs(out - old - change))
+            if abs(change) <= 1:
+                data["quiet"].append(abs(out - old))
+            if abs(change) >= 5:
+                data["fast"].append(abs(out - angle))
         if mask:
             data["p5_err"].append(abs(base - angle))
             data["p6_err"].append(abs(out - angle))
