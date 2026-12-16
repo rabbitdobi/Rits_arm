@@ -17,7 +17,7 @@ def read(p):
         return [json.loads(s) for s in f]
 
 
-def replay(h, s, e, opts, board, trace=None):
+def replay(h, s, e, opts, board, trace=None, audit=None):
     assert len(h) - len(e) in (0, 1), "unpaired frames"
     state = {int(k): float(v) for k, v in s["start_goal"].items()}
     goal = dict(state)
@@ -63,6 +63,8 @@ def replay(h, s, e, opts, board, trace=None):
         old = goal[3]
         last = c.joint_good.get("elbow", -math.inf) if c.state == "LIVE" else -math.inf
         c.frame({"human_arm": frame, "depth": {"color_frame_number": i}}, 255, t, t)
+        if audit is not None:
+            audit(c, goal, t)
         stops += previous == "LIVE" and c.state != "LIVE"
         previous = c.state
         if c.state != "LIVE":

@@ -6,7 +6,7 @@ Angles come from two sources checked against each other:
 Shoulder elevation and elbow flexion are averaged when both agree within AGREE_DEG;
 otherwise the skeleton is used. The D455 also confirms the operator stands 0.7-2.5 m away.
 
-  base      shoulder->wrist line swinging left/right (yaw seen from above)
+  base      shoulder->elbow line swinging left/right (yaw seen from above)
   shoulder  upper-arm elevation above horizontal
   elbow     elbow flexion (0 = straight)
   wrist     hand (index/pinky knuckles) bent up/down relative to the forearm
@@ -24,6 +24,8 @@ so no queued move keeps running.
 import json
 import math
 import time
+
+from arm_quality import BoneQuality, damp_elbow
 
 COUNTS_PER_DEG = 4096 / 360
 INTERVAL = 0.04           # minimum seconds between goal writes (in practice: every frame)
@@ -367,7 +369,8 @@ class MirrorControl:
     def __init__(self, bus, limits, joints=MOTORS, signs=(1, 1, 1, 1), gains=(1, 1, 1, 1),
                  range_deg=30.0, speed_deg=20.0, goal=None, clock=None, log=None, start_delay=0.0,
                  robot_zero=None, absolute_limits=None, shoulder_down_deg=SHOULDER_DOWN_DEG,
-                 adaptive_shoulder=False, soft_return=False, shoulder_floor=None):
+                 adaptive_shoulder=False, soft_return=False, shoulder_floor=None,
+                 depth_guard=False, audit_overlap=False):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -399,6 +402,11 @@ class MirrorControl:
                     or not limits[2][0] <= shoulder_floor <= min(goal[2], limits[2][1])):
                 raise ValueError("Shoulder floor requires a relative shoulder starting at or above it")
             self.floor[2] = max(self.floor[2], shoulder_floor)
+        self.depth_guard = depth_guard
+        self.audit_overlap = audit_overlap
+        self.quality = BoneQuality()
+        self.depth_status = None
+        self.shadow_elbow = None
         self.configured_floor = shoulder_floor
         self.adaptive_shoulder = adaptive_shoulder
         self.soft_return = soft_return
@@ -471,6 +479,8 @@ class MirrorControl:
                      filtered={n: (None if f.value is None else round(f.value, 2)) for n, f in self.filters.items()},
                      goal=self.goal, target=target, sent=sent, present=self.present,
                      blocked=self.blocked or None)
+        if self.depth_guard or self.audit_overlap:
+            entry.update(depth_status=self.depth_status, shadow_elbow=self.shadow_elbow)
         self.log(json.dumps(entry, separators=(",", ":")))
 
     def _try_engage(self, now):
@@ -692,6 +702,23 @@ class MirrorControl:
         fresh = not gap and self.clock() - captured <= MAX_GAP
 
         skeleton, depth, distance = self.measure(frame) if fresh else (None, {}, None)
+        self.depth_status = self.shadow_elbow = None
+        if fresh and (self.depth_guard or self.audit_overlap):
+            arm = frame.get("human_arm") or {}
+            points = arm.get("points") or {}
+            visible = (skeleton or {}).get("elbow") is not None
+            in_view = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
+            self.depth_status = self.quality.inspect(points, visible and in_view)
+            if (self.audit_overlap and in_view and not visible and self.depth_status == "ok"
+                    and overlapped(points) == {"elbow", "wrist"} and "elbow" in depth):
+                # Audit only. This estimate never enters fusion or the motor path.
+                world = world_angles(arm.get("world_points")) or {}
+                current = depth_angles({"human_arm": {"points": points}})
+                if world.get("elbow") is not None and "elbow" in current:
+                    camera = current["elbow"]
+                    mapped = calibrated_elbow(world["elbow"])
+                    if abs(mapped - camera) <= 15 and abs(camera - depth["elbow"]) <= 12:
+                        self.shadow_elbow = round((mapped + camera) / 2, 2)
         raw, self.source = self.fusion(skeleton, depth)
         in_range = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
         # To start, the D455 must see the operator at a working distance. While live, a
@@ -755,7 +782,11 @@ class MirrorControl:
                         # AngleFilter already confirms large jumps. Ramp only the
                         # returning joint, without discarding valid tracking frames.
                         self.returned_at[n] = captured
+                    previous = self.filters[n].value
                     self.filters[n].update(raw[n])
+                    if self.depth_guard and n == "elbow" and self.source.get(n) == "fused":
+                        self.filters[n].value = damp_elbow(
+                            previous, self.filters[n].value, elapsed, self.depth_status)
                 self.joint_good[n] = captured
                 fresh_joints.add(n)
             if "base" in fresh_joints:

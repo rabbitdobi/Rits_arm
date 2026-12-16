@@ -225,6 +225,8 @@ def arguments():
     mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
     mirror.add_argument("--no-record", action="store_true",
                         help="Do not save the annotated camera video (output/mirror-TIME.mp4)")
+    mirror.add_argument("--depth-guard", action="store_true", help="Screen elbow depth using recent arm lengths")
+    mirror.add_argument("--audit-overlap", action="store_true", help="Log overlap estimates without driving motors")
     mirror.add_argument("--shoulder-floor", type=int, help="Minimum relative-mode ID 002 position in encoder counts")
     mirror.add_argument("--adaptive-shoulder", action="store_true",
                         help="Compress downward relative shoulder travel over a 40 degree input span")
@@ -423,6 +425,7 @@ def run_mirror(bus, limits, args, stack):
     log_file.write(json.dumps(dict(kind="settings", version=2, joints=args.joints, signs=args.signs,
                                    gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
                                    robot_zero=robot_zero, shoulder_down_deg=args.shoulder_down_deg,
+                                   depth_guard=args.depth_guard, audit_overlap=args.audit_overlap,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
                                    start_goal=goal, limits=limits)) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
@@ -442,6 +445,7 @@ def run_mirror(bus, limits, args, stack):
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
                          start_delay=5.0, robot_zero=robot_zero,
                          shoulder_down_deg=args.shoulder_down_deg or None,
+                         depth_guard=args.depth_guard, audit_overlap=args.audit_overlap,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)
     vision = ["--realsense", "--no-trails", "--arm-tracking", "--no-hands"]
     if not args.no_record:
