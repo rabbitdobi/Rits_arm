@@ -225,6 +225,11 @@ def arguments():
     mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
     mirror.add_argument("--no-record", action="store_true",
                         help="Do not save the annotated camera video (output/mirror-TIME.mp4)")
+    mirror.add_argument("--shoulder-floor", type=int, help="Minimum relative-mode ID 002 position in encoder counts")
+    mirror.add_argument("--adaptive-shoulder", action="store_true",
+                        help="Compress downward relative shoulder travel over a 40 degree input span")
+    mirror.add_argument("--soft-return", action="store_true",
+                        help="Ramp the speed of individual joints after brief tracking loss")
     mirror.add_argument("--shoulder-down-deg", type=float, default=15.0,
                         help="Max shoulder (ID 002) travel downward from the start pose; the board "
                              "is about 15-25 deg below a typical start (0 = only --range-deg)")
@@ -248,6 +253,9 @@ def arguments():
             parser.error("--signs must be 1 or -1; --gains must be in (0, 2]")
         if len(args.range_deg) != 4 or not all(0 < r <= 120 for r in args.range_deg):
             parser.error("--range-deg takes one or four values in (0, 120]")
+        if args.shoulder_floor is not None and (args.absolute or 2 not in args.joints
+                                                or not 0 <= args.shoulder_floor <= 4095):
+            parser.error("--shoulder-floor requires relative ID 002 and a value in [0, 4095]")
         if not 0 <= args.shoulder_down_deg <= 120:
             parser.error("--shoulder-down-deg takes a value in [0, 120] (0 = only --range-deg)")
         if not 5 <= args.speed_deg <= 180:
@@ -392,7 +400,13 @@ def run_mirror(bus, limits, args, stack):
           "start pose, then press Enter to lock the motors there (Ctrl+C cancels): ")
     stack.callback(report_hold, bus, args.arm_port)
     # ~2 degrees: the operator is holding the arm by hand at this moment.
-    goal = bus.enable(bus.positions(), limits, tolerance=25)
+    pose = bus.positions()
+    floor = args.shoulder_floor
+    if floor is not None and not limits[2][0] <= floor <= min(pose[2], limits[2][1]):
+        raise DemoError("Shoulder floor outside limits or above current position. Mirror cancelled.")
+    goal = bus.enable(pose, limits, tolerance=25)
+    if floor is not None and goal[2] < floor:
+        raise DemoError("Locked shoulder below configured floor. Mirror cancelled.")
     # Profile velocity unit is 0.229 rpm (1.374 deg/s), rounded down so the hardware cap
     # never exceeds --speed-deg. It also bounds any goal that arrives after a lost write.
     velocity = max(4, min(131, int(args.speed_deg / 1.374)))
@@ -409,6 +423,7 @@ def run_mirror(bus, limits, args, stack):
     log_file.write(json.dumps(dict(kind="settings", version=2, joints=args.joints, signs=args.signs,
                                    gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
                                    robot_zero=robot_zero, shoulder_down_deg=args.shoulder_down_deg,
+                                   shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
                                    start_goal=goal, limits=limits)) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
           f"mirroring starts by itself. Log: {log_path}")
@@ -426,7 +441,8 @@ def run_mirror(bus, limits, args, stack):
     live = MirrorControl(bus, limits, args.joints, args.signs, args.gains, args.range_deg,
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
                          start_delay=5.0, robot_zero=robot_zero,
-                         shoulder_down_deg=args.shoulder_down_deg or None)
+                         shoulder_down_deg=args.shoulder_down_deg or None,
+                         shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)
     vision = ["--realsense", "--no-trails", "--arm-tracking", "--no-hands"]
     if not args.no_record:
         # Same timestamp as the log; ./demo.sh upload sends it to the private bench repository.

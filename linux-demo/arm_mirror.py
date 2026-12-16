@@ -366,7 +366,8 @@ class MirrorControl:
 
     def __init__(self, bus, limits, joints=MOTORS, signs=(1, 1, 1, 1), gains=(1, 1, 1, 1),
                  range_deg=30.0, speed_deg=20.0, goal=None, clock=None, log=None, start_delay=0.0,
-                 robot_zero=None, absolute_limits=None, shoulder_down_deg=SHOULDER_DOWN_DEG):
+                 robot_zero=None, absolute_limits=None, shoulder_down_deg=SHOULDER_DOWN_DEG,
+                 adaptive_shoulder=False, soft_return=False, shoulder_floor=None):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -392,6 +393,17 @@ class MirrorControl:
         self.ceiling = {m: 1 << 31 for m in MOTORS}
         if shoulder_down_deg is not None and robot_zero is None:  # relative mode only
             self.floor[2] = goal[2] - int(shoulder_down_deg * COUNTS_PER_DEG)
+        # A measured workcell limit may only tighten the existing bounds.
+        if shoulder_floor is not None:
+            if (robot_zero is not None or 2 not in self.joints or not isinstance(shoulder_floor, int)
+                    or not limits[2][0] <= shoulder_floor <= min(goal[2], limits[2][1])):
+                raise ValueError("Shoulder floor requires a relative shoulder starting at or above it")
+            self.floor[2] = max(self.floor[2], shoulder_floor)
+        self.configured_floor = shoulder_floor
+        self.adaptive_shoulder = adaptive_shoulder
+        self.soft_return = soft_return
+        self.interrupted = {}
+        self.returned_at = {}
         self.stall = {}                 # motor -> (time, position) when it started lagging
         # Goals lead a motor by at most two steps, so at low speeds the lag never reaches
         # STALL_COUNTS: scale the threshold down with them.
@@ -491,6 +503,9 @@ class MirrorControl:
                 return
             zero[n] = base + rel[len(rel) // 2]  # median: one odd sample cannot set the zero
         self.present = self._positions()
+        if self.configured_floor is not None and self.present[2] < self.configured_floor:
+            self._set("STOPPED", "shoulder below configured floor")
+            return
         if any(abs(self.present[m] - self.goal[m]) > LAG_COUNTS for m in self.goal):
             self._set("STOPPED", "arm is away from its commanded pose")
             self.note = "STOPPED | arm is away from its commanded pose: check it, press G"
@@ -518,6 +533,8 @@ class MirrorControl:
         self.base_steady_since, self.base_prev = None, None
         self.joining = {}
         self.stall = {}
+        self.interrupted.clear()
+        self.returned_at.clear()
         self.joint_good = {n: (now if zero.get(n) is not None else float("-inf")) for n in NAMES}
         if first:
             # Only absolute joints have somewhere to travel: to the operator's actual angles.
@@ -629,7 +646,14 @@ class MirrorControl:
             change = value - self.zero[name]  # filters are unwrapped, so no +-180 flip
             if abs(change) < DEADBAND_DEG:
                 change = 0.0
-            goal = self.start[motor] + self.signs[motor] * self.gains[motor] * change * COUNTS_PER_DEG
+            delta = self.signs[motor] * self.gains[motor] * change * COUNTS_PER_DEG
+            if motor == 2 and self.adaptive_shoulder and delta < 0:
+                # Fit 40 degrees of human motion into the available downward travel.
+                # Never amplify a configured gain. Re-evaluate after a stall back-off.
+                bottom = max(low, self.floor[2], self.home[2] - self.ranges[2])
+                available = max(0, self.start[2] - bottom)
+                delta = max(delta, -available * abs(change) / 40.0)
+            goal = self.start[motor] + delta
             home = self.home[motor]
             goal = max(home - self.ranges[motor], min(home + self.ranges[motor], goal))
             goal = max(self.floor[motor], min(self.ceiling[motor], goal))
@@ -688,6 +712,8 @@ class MirrorControl:
             # frames) holds base, elbow and wrist but no longer stops the shoulder too.
             for n in NAMES:
                 if not seen[n]:
+                    if self.soft_return:
+                        self.interrupted.setdefault(n, captured)
                     self.filters[n].update(None)
                     self.joining.pop(n, None)
                     continue
@@ -698,6 +724,7 @@ class MirrorControl:
                     value = self._join(n, raw[n], captured)
                     if value is None:
                         continue  # still settling: the joint holds
+                    self.interrupted.pop(n, None)
                     self.zero[n] = value
                     self.filters[n].reset(value)
                     if n == "base":
@@ -711,7 +738,9 @@ class MirrorControl:
                 if verdict != "ok":
                     self.filters[n].update(raw[n])  # remembered as a suspect; joint holds
                     continue
-                if captured - self.joint_good.get(n, captured) > HOLD_TO_WAIT:
+                lost = self.interrupted.pop(n, None)
+                elapsed = captured - self.joint_good.get(n, captured)
+                if elapsed > HOLD_TO_WAIT:
                     # Back after a long gap: start this joint's filter from here (keeping the
                     # mapping) and let it catch up slowly.
                     value = raw[n]
@@ -722,6 +751,10 @@ class MirrorControl:
                         self.base = value
                     self.catching_up.add(n)
                 else:
+                    if lost is not None and captured - lost >= 0.1:
+                        # AngleFilter already confirms large jumps. Ramp only the
+                        # returning joint, without discarding valid tracking frames.
+                        self.returned_at[n] = captured
                     self.filters[n].update(raw[n])
                 self.joint_good[n] = captured
                 fresh_joints.add(n)
@@ -762,12 +795,25 @@ class MirrorControl:
                 dt = min(STEP_DT_MAX, self.clock() - self.last_send)
                 step = {}
                 for m in self.goal:
-                    slow = NAMES[m - 1] in self.catching_up
+                    name = NAMES[m - 1]
+                    slow = name in self.catching_up
                     speed = min(self.speed_counts, RESYNC_SPEED_DEG * COUNTS_PER_DEG) if slow else self.speed_counts
+                    age = captured - self.returned_at.get(name, -math.inf)
+                    if age < 0.08:
+                        initial = min(speed, RESYNC_SPEED_DEG * COUNTS_PER_DEG)
+                        speed = initial + (speed - initial) * max(0.0, age) / 0.08
                     limit = max(1, int(speed * dt))
                     s = self.goal[m] + max(-limit, min(limit, target[m] - self.goal[m]))
                     lead = 2 * self.max_step
                     step[m] = max(self.present[m] - lead, min(self.present[m] + lead, s))
+                # Never let the motor-lead clamp pull a normal tracking command
+                # below the configured floor. A stop holds the measured pose.
+                if self.configured_floor is not None and step[2] < self.configured_floor:
+                    self._set("STOPPED", "shoulder below configured floor")
+                    self._hold_here()
+                    self._status(raw, False, captured)
+                    self._record(captured, raw, verdicts, target, None, skeleton, depth, distance)
+                    return
                 if step != self.goal:
                     self.bus.send_pose(step)
                     self.goal = sent = step
