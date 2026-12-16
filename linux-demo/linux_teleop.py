@@ -223,6 +223,8 @@ def arguments():
                              "Off by default: with this table-mounted arm a hanging upper arm would "
                              "drive the robot's shoulder into the board")
     mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
+    mirror.add_argument("--no-record", action="store_true",
+                        help="Do not save the annotated camera video (output/mirror-TIME.mp4)")
     mirror.add_argument("--shoulder-down-deg", type=float, default=15.0,
                         help="Max shoulder (ID 002) travel downward from the start pose; the board "
                              "is about 15-25 deg below a typical start (0 = only --range-deg)")
@@ -425,7 +427,13 @@ def run_mirror(bus, limits, args, stack):
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
                          start_delay=5.0, robot_zero=robot_zero,
                          shoulder_down_deg=args.shoulder_down_deg or None)
-    run(parse_args(["--realsense", "--no-trails", "--arm-tracking", "--no-hands"]), live=live)
+    vision = ["--realsense", "--no-trails", "--arm-tracking", "--no-hands"]
+    if not args.no_record:
+        # Same timestamp as the log; ./demo.sh upload sends it to the private bench repository.
+        video = out_dir / f"mirror-{stamp}.mp4"
+        vision += ["--record", str(video)]
+        print(f"Video: {video}")
+    run(parse_args(vision), live=live)
     print(f"Mirror log saved: {log_path}. Upload with ./demo.sh upload")
     return 0
 

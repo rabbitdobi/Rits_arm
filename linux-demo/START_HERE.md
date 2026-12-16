@@ -53,7 +53,7 @@ Support the arm (torque is off), put the upper arm horizontal and pointing forwa
 
 ### Share test data
 
-Each mirror run writes `mediapipe/VincentMediapipe/output/mirror-<time>.jsonl` (per-frame angles, decisions and motor goals) next to the tracker's skeleton and depth logs. `./demo.sh upload` gzips everything new (no video or images) and pushes it to the `bench-data` branch under `runs/<date>_<machine>/`. Your working branch is not changed.
+Each mirror run writes `mediapipe/VincentMediapipe/output/mirror-<time>.jsonl` (per-frame angles, decisions and motor goals) and `mirror-<time>.mp4` (the annotated camera view; `--no-record` turns it off) next to the tracker's skeleton and depth logs. `./demo.sh upload` sends everything new to the **private** repository `Rits_arm-bench` (branch `main`, under `runs/<date>_<machine>/`): logs gzipped, videos re-encoded small when `ffmpeg` is installed (`sudo apt install ffmpeg`). Videos never go to this public repository. Your working branch is not changed.
 
 The script activates `.venv` itself and stops if DYNAMIXEL Wizard is still running. Defaults are `ARM=/dev/ttyUSB0` and `HAND=/dev/ttyACM0`; override them for one run, for example `HAND=/dev/ttyACM1 ./demo.sh hand`. Set `CAL=file.json` to use an older calibration. The sections below explain each step.
 

@@ -132,13 +132,22 @@ PY
         python linux_teleop.py mirror --arm-port "$ARM" "$@"
         ;;
     upload)
-        # Copy new or changed logs (no video, no images) to the bench-data branch, gzipped,
-        # and push it. The branch you run code from is not touched. .uploaded records each
-        # file's size and time as uploaded, so a file that grows later is sent again.
+        # Copy new or changed logs (gzipped) and mirror videos to the PRIVATE repository
+        # Rits_arm-bench (branch main; this code repository is public, so videos never go
+        # there). The branch you run code from is not touched. .uploaded records each file's
+        # size and time as uploaded, so a file that grows later is sent again.
+        # BENCH_URL=... overrides the target repository.
+        origin_url=$(git remote get-url origin)
+        bench="${BENCH_URL:-$(echo "$origin_url" | sed -E 's#/Rits_arm(\.git)?$#/Rits_arm-bench.git#')}"
+        if [[ "$bench" == "$origin_url" ]]; then
+            echo "Could not derive the bench repository from $origin_url; set BENCH_URL=..." >&2
+            exit 1
+        fi
         manifest=.uploaded
         touch "$manifest"
         list=$(find "$VISION/output" calibration -maxdepth 1 -type f \
-               \( -name '*.jsonl' -o -name '*.csv' -o -name '*.json' \) 2>/dev/null | sort || true)
+               \( -name '*.jsonl' -o -name '*.csv' -o -name '*.json' -o -name 'mirror-*.mp4' \) \
+               2>/dev/null | sort || true)
         todo=()
         stamps=()
         for f in $list; do
@@ -157,9 +166,9 @@ PY
             rm -rf "$tmp"
         }
         trap cleanup EXIT
-        if git ls-remote --exit-code --heads origin bench-data >/dev/null 2>&1; then
-            git fetch -q origin +refs/heads/bench-data:refs/remotes/origin/bench-data
-            git worktree add -q --detach "$tmp/wt" refs/remotes/origin/bench-data
+        if git ls-remote --exit-code --heads "$bench" main >/dev/null 2>&1; then
+            git fetch -q "$bench" +refs/heads/main:refs/bench/main
+            git worktree add -q --detach "$tmp/wt" refs/bench/main
         else
             git worktree add -q --detach "$tmp/wt" HEAD
             (cd "$tmp/wt" && git checkout -q --orphan "$orphan" && git rm -rqf . )
@@ -170,8 +179,20 @@ PY
         skipped=()
         for i in "${!todo[@]}"; do
             f="${todo[$i]}"
-            out="$dest/$(echo "$f" | sed 's#^\./##; s#/#__#g').gz"
-            gzip -c "$f" > "$out"
+            name=$(echo "$f" | sed 's#^\./##; s#/#__#g')
+            if [[ "$f" == *.mp4 ]]; then
+                # Video does not gzip: re-encode small (H.264, 480p, 15 fps) when ffmpeg exists.
+                out="$dest/$name"
+                if command -v ffmpeg >/dev/null 2>&1; then
+                    ffmpeg -loglevel error -y -i "$f" -an -vf scale=-2:480 -r 15 \
+                        -c:v libx264 -preset veryfast -crf 30 -pix_fmt yuv420p "$out" || cp "$f" "$out"
+                else
+                    cp "$f" "$out"
+                fi
+            else
+                out="$dest/$name.gz"
+                gzip -c "$f" > "$out"
+            fi
             if (( $(wc -c < "$out") > 40000000 )); then
                 rm "$out"; skipped+=("$f")
             else
@@ -182,20 +203,24 @@ PY
             echo "uploaded: $(date -Iseconds)"
             echo "code: $(git rev-parse --short HEAD) on $(git rev-parse --abbrev-ref HEAD)"
             echo "machine: $(hostname), $(lsb_release -ds 2>/dev/null || uname -sr)"
-            for f in ${skipped[@]+"${skipped[@]}"}; do echo "skipped (over 40 MB gzipped): $f"; done
+            for f in ${skipped[@]+"${skipped[@]}"}; do echo "skipped (over 40 MB): $f"; done
         } > "$dest/UPLOAD_INFO.txt"
         (
             cd "$tmp/wt"
             git add runs
             git -c user.name="lab-linux" -c user.email="lab-linux@users.noreply.github.com" \
                 commit -q -m "Bench data $(date '+%Y-%m-%d %H:%M') from $(hostname): ${#sent[@]} files"
-            if ! git push -q origin HEAD:refs/heads/bench-data; then
-                echo "Push failed: GitHub needs a login on this machine (gh auth login, or a token)." >&2
+            if ! git push -q "$bench" HEAD:refs/heads/main; then
+                echo "Push to $bench failed. It is a private repository: the GitHub login on this" >&2
+                echo "machine needs access to it (gh auth login, or a token with repo access)." >&2
                 exit 1
             fi
         )
         if (( ${#sent[@]} )); then printf '%s\n' "${sent[@]}" >> "$manifest"; fi
-        echo "Uploaded ${#sent[@]} files to the bench-data branch (${#skipped[@]} skipped as oversized)."
+        echo "Uploaded ${#sent[@]} files to $bench (${#skipped[@]} skipped as oversized)."
+        if (( ${#skipped[@]} )) && ! command -v ffmpeg >/dev/null 2>&1; then
+            echo "Videos are sent small only with ffmpeg: sudo apt install ffmpeg (asks for the password)."
+        fi
         ;;
     hand)
         need_port "$HAND"
