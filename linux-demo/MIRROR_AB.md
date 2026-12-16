@@ -84,3 +84,21 @@ Inspired by [Seeing Through Occlusion](https://arxiv.org/abs/2606.19240), this v
 * Other means use the same 1,969 accepted, comparable frames. Holding the angle gave 6.648 degrees, calibrated pose 8.837, previous shoulder and elbow depths on current rays with current wrist 2.820, and P5 2.746. Errors above 20 degrees numbered 165 for hold, 47 for current rays and 42 for P5. Elbow Z error barely changed from 23.605 to 23.601 mm.
 
 Most angle improvement on accepted frames came from current image coordinates and wrist data. The comparison conditions on P5 acceptance and does not establish standalone coverage for the simpler method. Keep this offline pending independent occlusion references and command continuity checks through reacquisition.
+
+## P6 offline continuity and reacquisition
+
+Run `python3 tools/replay_continuity.py /path/to/paired-logs`. Both streams use clear raw D455 flexion and the same confirmed P5 estimates. The P5 stream holds its last output, including a previous estimate, until the next update. This differs from the P5 masking audit above which falls back to the last measured anchor. P6 can also use current rays with previous Z for up to 180 ms with visible pixels, valid wrist, pose agreement and no upper-arm overlap. Estimates never refresh the depth anchor. P6 limits estimate steps to 360 degrees/s and blends back toward fresh readings at 240 degrees/s or a larger error-dependent step capped at 24 degrees. Elapsed time for these steps is capped at 50 ms. Ordinary uninterrupted measurements pass through unchanged.
+
+12 development recordings, results before motor filtering. A gap qualifies if it contains an overlap (actual) or a scheduled mask (masked). Real update counts exclude 19 overlap frames before initialization. Sustained counts are runs of at least three consecutive scored updates. Return steps use the first clear reading after a gap. Peak steps use the maximum absolute change across the first five consecutive clear readings including the return step. Interrupted windows are excluded from the peak and delay statistics. P95 uses nearest rank.
+
+| Actual overlap metric | P5 stream | P6 stream |
+| --- | ---: | ---: |
+| Updated frames out of 1,542 | 139 | 228 |
+| Sustained runs | 21 | 26 |
+| Absolute step P95 during overlap, including holds | 2.11° | 3.76° |
+| First return step P95, 322 returns | 88.34° | 24.00° |
+| Five-frame peak P95, 122 complete windows | 87.32° | 24.93° |
+
+On those 122 windows P6 differed from the returning raw readings by 6.56° on average. Six never came within 3° in five frames. Among the other 116, P95 time to first enter that band was 193.8 ms. P5 snaps to the reading immediately. This measures smoothing delay, not end-to-end hardware latency. The final 14:14:50 run had 14 vs 20 updates in 90 overlap frames, three sustained runs each and 62.56° vs 24° P95 first steps over 32 returns.
+
+On 4,342 scoreable masked frames P5 and P6 had 1,969 and 2,741 updates, with mean absolute angle errors of 7.278° and 7.066°. A slower initial prototype reached 10.086°. These settings were tuned on the same logs. Larger in-gap steps can reflect either motion or noise. Real occluded angles are unknown. Keep P6 offline until a second viewpoint and actual command traces can confirm motion and lag.

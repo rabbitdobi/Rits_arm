@@ -126,9 +126,7 @@ def evaluate(h, s, e, intr):
     return stats
 
 
-def run(root):
-    writer = None
-    totals = {}
+def recordings(root):
     for p in sorted(root.rglob("*mirror-*.jsonl*")):
         if not p.name.endswith((".jsonl", ".jsonl.gz")):
             continue
@@ -148,7 +146,14 @@ def run(root):
             meta = json.load(f)
         if meta["distortion_model"] != "distortion.inverse_brown_conrady":
             raise ValueError("Unexpected D455 calibration")
-        row = dict(run=name, **evaluate(read(human), s, e, meta["intrinsics"]))
+        yield name, read(human), s, e, meta["intrinsics"]
+
+
+def run(root):
+    writer = None
+    totals = {}
+    for name, h, s, e, intr in recordings(root):
+        row = dict(run=name, **evaluate(h, s, e, intr))
         if writer is None:
             writer = csv.DictWriter(sys.stdout, fieldnames=list(row))
             writer.writeheader()
