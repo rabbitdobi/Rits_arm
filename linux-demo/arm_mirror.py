@@ -39,7 +39,7 @@ DEADBAND_DEG = 1.5
 SMOOTHING = 0.65          # weight of each accepted sample (higher = less lag)
 LAG_COUNTS = 60           # allowed motor lag behind the goal (beyond normal motion lag)
 MIN_VISIBILITY = 0.5
-MIN_YAW_REACH_M = 0.10    # horizontal reach below which yaw is undefined (arm hanging)
+MIN_YAW_REACH_M = 0.10    # upper arm shorter than this seen from above: yaw undefined (hanging)
 WRIST_MAX_FOREARM_ELEV = 65.0  # wrist pitch undefined when the forearm is near vertical
 AGREE_DEG = 15.0          # depth and skeleton (after bias removal) within this are averaged
 BIAS_WINDOW = 40          # recent depth-minus-skeleton differences used to estimate the bias
@@ -52,15 +52,14 @@ RESYNC_DONE_DEG = 4.0
 RESUME_S = 0.25           # resuming: about this long of tracked frames...
 RESUME_FRAMES = 3
 RESUME_DEG = 20.0         # ...that agree within this (no glitch in progress)
-BASE_BAND_DEG = 10.0      # base follows heading changes beyond this band (ignores small drift)...
-BASE_FREEZE_ELBOW = 30.0  # ...and holds while the elbow bends faster than this (deg/s)
+BASE_BAND_DEG = 15.0      # base follows heading changes beyond this band (ignores small drift)
 BASE_SETTLE_S = 0.5       # once the heading is steady this long, the band gap closes slowly
 BASE_SETTLE_DEG_S = 10.0
 ABSOLUTE_LIMITS = {2: (-60.0, 90.0), 3: (0.0, 140.0), 4: (-80.0, 80.0)}  # robot degrees
 NAMES = ("base", "shoulder", "elbow", "wrist")
 MOTORS = (1, 2, 3, 4)
 # Landmarks each angle needs (world visibility and, where available, image visibility).
-NEEDS = {"base": ("Shoulder", "Wrist"), "shoulder": ("Shoulder", "Elbow"),
+NEEDS = {"base": ("Shoulder", "Elbow"), "shoulder": ("Shoulder", "Elbow"),
          "elbow": ("Shoulder", "Elbow", "Wrist"), "wrist": ("Elbow", "Wrist", "Index", "Pinky")}
 
 
@@ -108,8 +107,8 @@ def world_angles(points, image_points=None):
         return None
     out = dict.fromkeys(NAMES)
     s, e, w = pts["Shoulder"], pts["Elbow"], pts["Wrist"]
-    if s is not None and w is not None:
-        out["base"] = arm_heading(s, e, w)
+    if s is not None and e is not None:
+        out["base"] = arm_heading(s, e)
     if s is not None and e is not None and _norm(_sub(e, s)) >= 0.08:
         upper = _sub(e, s)
         out["shoulder"] = math.degrees(math.atan2(-upper[1], math.hypot(upper[0], upper[2])))
@@ -160,23 +159,26 @@ def overlapped(image_points):
     if e is not None and math.dist(s, e) / width < OVERLAP_SEGMENT:
         bad |= {"shoulder", "elbow", "wrist", "base"}
     if e is not None and w is not None and math.dist(e, w) / width < OVERLAP_SEGMENT:
-        bad |= {"elbow", "wrist", "base"}
+        bad |= {"elbow", "wrist"}
     if w is not None and math.dist(s, w) / width < OVERLAP_WRIST:
-        bad |= {"elbow", "wrist", "base"}
+        bad |= {"elbow", "wrist"}
     return bad
 
 
-def arm_heading(s, e, w):
-    """Left/right heading of the shoulder->wrist line (degrees, seen from above), or None.
+def arm_heading(s, e):
+    """Left/right heading of the upper arm (shoulder->elbow, degrees, seen from above), or None.
 
-    A heading from the plane of the upper arm and forearm was tried (2026-12-12) and was
-    noisier on bench data, so the base's coupling to elbow bends is handled in the
-    controller instead (see MirrorControl._update_base).
+    The robot's base turns the plane its shoulder and elbow work in, like the human upper
+    arm does. The shoulder->wrist line used before (until 2026-12-16) also turned whenever
+    the elbow bent: on the 2026-12-16 bench run it read about -75 deg with the elbow
+    straight and -5 to -30 deg with it bent, so the base swung with every elbow move. The
+    upper arm does not move when only the elbow bends. Undefined (None) while the upper arm
+    hangs almost straight down.
     """
-    reach = _sub(w, s)
-    if math.hypot(reach[0], reach[2]) < MIN_YAW_REACH_M:
+    upper = _sub(e, s)
+    if math.hypot(upper[0], upper[2]) < MIN_YAW_REACH_M:
         return None
-    return math.degrees(math.atan2(reach[0], -reach[2]))
+    return math.degrees(math.atan2(upper[0], -upper[2]))
 
 
 def operator_distance(frame):
@@ -360,6 +362,10 @@ class MirrorControl:
         self.bus, self.limits, self.log = bus, limits, log
         self.joints = [m for m in MOTORS if m in set(joints)]
         self.used = [NAMES[m - 1] for m in self.joints]
+        # Needed for the first start. The base has no heading while the upper arm hangs
+        # straight down (a common seated rest pose), so it may join later, unless it is
+        # the only joint in use.
+        self.required = [n for n in self.used if n != "base"] or list(self.used)
         self.signs = dict(zip(MOTORS, signs))
         self.gains = dict(zip(MOTORS, gains))
         ranges = range_deg if isinstance(range_deg, (list, tuple)) else (range_deg,) * 4
@@ -388,9 +394,9 @@ class MirrorControl:
         self.catching_up = set()  # joints returning after a long gap: they move slowly
         self.joint_good = {}      # last time each joint had a usable reading
         self.base = None          # base heading the robot follows (after band and freeze)
-        self.base_frozen = False
         self.base_steady_since = None
-        self.elbow_prev = None
+        self.base_prev = None     # time of the last base update (for the slow settle)
+        self.joining = {}         # joint -> recent readings, while a joint with no zero yet joins
         self.start_delay, self.not_before = start_delay, None
         self.status = "WAIT | stand ~1.5 m back, hold your right arm still"
 
@@ -443,15 +449,20 @@ class MirrorControl:
         for n in NAMES:
             values = [a[n] for _, a in self.steady if a[n] is not None]
             if n in self.used and len(values) < len(self.steady):
-                if first:
+                if first and n in self.required:
                     return       # the first start defines the mapping: every joint is needed
-                values = []      # resuming: this joint rejoins later, on its own
+                # Resuming, or the base while the upper arm hangs straight down (no heading):
+                # this joint rejoins later, on its own, starting from where it is then.
+                values = []
             if not values:
                 zero[n] = None
                 continue
             base = values[0]
             rel = sorted(wrap(v - base) if n == "base" else v - base for v in values)
-            if n in self.used and rel[-1] - rel[0] > spread_deg:
+            # The upper-arm heading is the jumpiest reading (the base band absorbs that), so
+            # it gets the band's width; otherwise it held up the start on the bench.
+            limit = max(spread_deg, BASE_BAND_DEG) if n == "base" else spread_deg
+            if n in self.used and rel[-1] - rel[0] > limit:
                 return
             zero[n] = base + rel[len(rel) // 2]  # median: one odd sample cannot set the zero
         self.present = self._positions()
@@ -479,7 +490,8 @@ class MirrorControl:
                 self.filters[n].reset(value)
             self.resync = True
         self.base = self.filters["base"].value
-        self.base_steady_since, self.elbow_prev = None, None
+        self.base_steady_since, self.base_prev = None, None
+        self.joining = {}
         self.joint_good = {n: (now if zero.get(n) is not None else float("-inf")) for n in NAMES}
         if first:
             # Only absolute joints have somewhere to travel: to the operator's actual angles.
@@ -491,31 +503,35 @@ class MirrorControl:
         self.last_send = self.clock()
         self.last_good = now
 
-    def _update_base(self, now):
-        """Base heading with a band and an elbow-motion freeze.
+    def _join(self, n, sample, now):
+        """Zero for a joint joining late, once its readings have been steady, else None."""
+        recent = [(t, v) for t, v in self.joining.get(n, []) if now - t <= STEADY_S] + [(now, sample)]
+        self.joining[n] = recent
+        if len(recent) < STEADY_MIN_FRAMES or now - recent[0][0] < STEADY_S * 0.75:
+            return None
+        first = recent[0][1]
+        rel = sorted(wrap(v - first) if n == "base" else v - first for _, v in recent)
+        if rel[-1] - rel[0] > (max(STEADY_DEG, BASE_BAND_DEG) if n == "base" else STEADY_DEG):
+            return None
+        del self.joining[n]
+        return first + rel[len(rel) // 2]
 
-        Bench data (2026-12-12): while only the elbow bent, the measured heading still
-        swung 25-30 deg (the upper arm turns along, and the skeleton's elbow drifts), so the
-        base wobbled with every elbow move. Full replay of two runs: band 10 deg + freeze
-        above 30 deg/s elbow speed cut the robot base's swing during elbow bends from a
-        median of 15-16 deg to about 4 deg (p75 29-36 -> ~14 deg).
+    def _update_base(self, now):
+        """Base heading with a band: small drift is ignored, a steady offset closes slowly.
+
+        Until 2026-12-16 the base also froze while the elbow bent faster than 30 deg/s,
+        because the shoulder->wrist heading turned with the elbow. The heading now comes
+        from the upper arm, which an elbow bend does not move, and in a replay of the five
+        bench runs the freeze held the base for ~40% of the time, so the robot base
+        often went the other way from the operator's arm.
         """
-        heading, elbow = self.filters["base"].value, self.filters["elbow"].value
+        heading = self.filters["base"].value
         if heading is None:
             return
+        dt = now - self.base_prev if self.base_prev is not None else 0.0
+        self.base_prev = now
         if self.base is None:
             self.base = heading
-            return
-        moving = False
-        if elbow is not None and self.elbow_prev is not None:
-            t0, e0 = self.elbow_prev
-            moving = now > t0 and abs(elbow - e0) / (now - t0) > BASE_FREEZE_ELBOW
-        dt = now - self.elbow_prev[0] if self.elbow_prev else 0.0
-        if elbow is not None:
-            self.elbow_prev = (now, elbow)
-        self.base_frozen = moving
-        if moving:
-            self.base_steady_since = None
             return
         gap = heading - self.base  # the base filter is unwrapped: no +-180 flips
         if abs(gap) > BASE_BAND_DEG:
@@ -525,15 +541,14 @@ class MirrorControl:
             if self.base_steady_since is None:
                 self.base_steady_since = now
             elif now - self.base_steady_since >= BASE_SETTLE_S:
-                self.base += math.copysign(min(abs(gap), BASE_SETTLE_DEG_S * dt), gap)
+                self.base += math.copysign(min(abs(gap), BASE_SETTLE_DEG_S * min(dt, STEP_DT_MAX)), gap)
 
     def _target(self, fresh=None):
         target = {}
         for motor, name in zip(MOTORS, NAMES):
             value = self.base if name == "base" else self.filters[name].value
             if (motor not in self.joints or value is None or self.zero.get(name) is None
-                    or (fresh is not None and name not in fresh)
-                    or (name == "base" and self.base_frozen)):  # frozen base stops now
+                    or (fresh is not None and name not in fresh)):
                 target[motor] = self.goal[motor]
                 continue
             low, high = self.limits[motor]
@@ -606,6 +621,21 @@ class MirrorControl:
             for n in NAMES:
                 if not seen[n]:
                     self.filters[n].update(None)
+                    self.joining.pop(n, None)
+                    continue
+                if self.zero.get(n) is None:
+                    # First reading of a joint that was not seen at the start (e.g. the base
+                    # while the upper arm hung down). Its zero is set once, from a steady
+                    # window, so one stray frame cannot offset it for the rest of the run.
+                    value = self._join(n, raw[n], captured)
+                    if value is None:
+                        continue  # still settling: the joint holds
+                    self.zero[n] = value
+                    self.filters[n].reset(value)
+                    if n == "base":
+                        self.base = value
+                    self.joint_good[n] = captured
+                    fresh_joints.add(n)
                     continue
                 verdict = self.filters[n].check(raw[n])
                 if n in self.used:
@@ -622,8 +652,6 @@ class MirrorControl:
                     self.filters[n].reset(value)
                     if n == "base":
                         self.base = value
-                    if self.zero.get(n) is None:
-                        self.zero[n] = value
                     self.catching_up.add(n)
                 else:
                     self.filters[n].update(raw[n])
@@ -631,7 +659,7 @@ class MirrorControl:
                 fresh_joints.add(n)
             if "base" in fresh_joints:
                 self._update_base(captured)
-        tracked_all = all(seen[n] for n in self.used)
+        tracked_all = all(seen[n] for n in self.required)
         tracked = bool(fresh_joints & set(self.used)) if self.state == "LIVE" else tracked_all
         if tracked:
             self.last_good = captured
@@ -705,7 +733,7 @@ class MirrorControl:
             elif not self.operator:
                 self.status = "WAIT | D455 must measure your right shoulder 0.7-2.5 m away"
             elif not tracked:
-                missing = [n for n in self.used if raw[n] is None]
+                missing = [n for n in self.required if raw[n] is None]
                 self.status = f"WAIT | {','.join(missing)} not measurable in this pose"
             else:
                 self.status = "WAIT | hold your right arm still to start..."

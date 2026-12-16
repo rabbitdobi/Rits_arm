@@ -182,6 +182,37 @@ class BaseTests(IdentityElbow):
         self.assertAlmostEqual(abs(r.state[1] - 2048), 30 * COUNTS_PER_DEG, delta=2.5 * COUNTS_PER_DEG)
 
 
+    def test_elbow_bend_alone_does_not_change_the_heading(self):
+        # Bench 2026-12-16: the shoulder->wrist heading swung ~70 deg between a straight and
+        # a bent elbow. The upper-arm heading only depends on the upper arm.
+        straight = world_angles(world(10, raise_deg=20, yaw_deg=25)["human_arm"]["world_points"])
+        bent = world_angles(world(150, raise_deg=20, yaw_deg=25)["human_arm"]["world_points"])
+        self.assertAlmostEqual(straight["base"], 25, delta=0.5)
+        self.assertAlmostEqual(bent["base"], 25, delta=0.5)
+
+    def test_hanging_upper_arm_starts_without_base_then_base_joins(self):
+        r = Rig(joints=(1, 3)).run([world(90, raise_deg=-88)] * 15)
+        self.assertEqual(r.c.state, "LIVE")                 # no heading, but it starts
+        self.assertIsNone(r.c.zero["base"])
+        r.run([world(90, raise_deg=-20, yaw_deg=0)] * 30)    # upper arm lifted: base joins here
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertLessEqual(abs(r.state[1] - 2048), 2)      # joining does not move the base
+        for yaw in range(0, 25, 2):
+            r.run([world(90, raise_deg=-20, yaw_deg=yaw)] * 2)
+        r.run([world(90, raise_deg=-20, yaw_deg=24)] * 80)
+        self.assertAlmostEqual(r.state[1] - 2048, 24 * COUNTS_PER_DEG, delta=3 * COUNTS_PER_DEG)
+
+
+    def test_one_stray_frame_cannot_set_a_late_base_zero(self):
+        # Review 2026-12-16 (GPT): one odd heading as the base joined became its zero.
+        r = Rig(joints=(1, 3)).run([world(90, raise_deg=-88)] * 15)
+        self.assertEqual(r.c.state, "LIVE")
+        r.run([world(90, raise_deg=-20, yaw_deg=60)])       # a single misleading frame
+        r.run([world(90, raise_deg=-20, yaw_deg=0)] * 60)   # then the real, steady heading
+        self.assertAlmostEqual(r.c.zero["base"], 0, delta=1)
+        self.assertLessEqual(abs(r.state[1] - 2048), 2)
+
+
 class OverlapTests(unittest.TestCase):
     @staticmethod
     def image(s, e, w, left=(0.30, 0.40)):
