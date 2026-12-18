@@ -354,6 +354,27 @@ class MirrorTests(IdentityElbow):
         self.assertAlmostEqual(r.state[3] - 2048, -30 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
         self.assertLessEqual(biggest, int(30 * 0.15 * COUNTS_PER_DEG) + 1)  # slow catch-up
 
+    def test_repeated_losses_do_not_walk_a_sagging_shoulder_down(self):
+        # Bench 2026-12-18 (--joints 3): ID 002 rests ~4 counts below its goal under gravity;
+        # each lost frame re-commanded the reading, and the unused shoulder sank 969 -> 837.
+        r = Rig()
+        r.bus.send_pose.side_effect = lambda pose: r.state.update(
+            {m: (v - 4 if m == 2 else v) for m, v in pose.items()})
+        r.state[2] -= 4
+        r.run([world(90)] * 15)
+        self.assertEqual(r.c.state, "LIVE")
+        for _ in range(40):
+            r.run([{"human_arm": {}}] * 3 + [world(90)] * 5)
+        self.assertEqual(r.c.goal[2], 2048)
+        self.assertEqual(r.state[2], 2044)
+
+    def test_stop_while_moving_still_holds_where_the_motor_is(self):
+        r = Rig()
+        r.run([world(90)] * 15)
+        r.c.goal[3] = r.state[3] + 100          # a command the motor has not reached yet
+        r.c._hold_here()
+        self.assertEqual(r.c.goal[3], r.state[3])
+
     def test_bench_case_flex_pause_then_extend_comes_back(self):
         # 2026-12-12 19:55: paused with the hand at the shoulder (109 deg), then extended.
         r = Rig(range_deg=45).run([world(75)] * 15)

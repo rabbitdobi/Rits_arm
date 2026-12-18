@@ -42,6 +42,7 @@ CONFIRM_DEG = 15.0        # ...accepted once the next sample lands within this o
 DEADBAND_DEG = 1.5
 SMOOTHING = 0.65          # weight of each accepted sample (higher = less lag)
 LAG_COUNTS = 60           # allowed motor lag behind the goal (beyond normal motion lag)
+HOLD_SLACK_COUNTS = 12    # a stop keeps the goal of a motor within this of it (gravity sag, ~1 deg)
 MIN_VISIBILITY = 0.5
 MIN_YAW_REACH_M = 0.10    # upper arm shorter than this seen from above: yaw undefined (hanging)
 WRIST_MAX_FOREARM_ELEV = 65.0  # wrist pitch undefined when the forearm is near vertical
@@ -477,7 +478,12 @@ class MirrorControl:
             pass
         self.stall = {}  # lag before a stop is no evidence of contact after it
         source = self.present or self.goal
-        here = {m: max(self.limits[m][0], min(self.limits[m][1], source[m])) for m in self.goal}
+        # A motor already resting at its goal keeps that goal. Under gravity the shoulder sits a
+        # few counts below its goal, so re-commanding the reading on every lost frame walked it
+        # down (bench 2026-12-18: unused ID 002 went 969 -> 837 over 40 losses).
+        here = {m: self.goal[m] if abs(source[m] - self.goal[m]) <= HOLD_SLACK_COUNTS else source[m]
+                for m in self.goal}
+        here = {m: max(self.limits[m][0], min(self.limits[m][1], v)) for m, v in here.items()}
         if here != self.goal:
             self.bus.send_pose(here)
             self.goal = here
