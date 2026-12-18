@@ -237,6 +237,32 @@ class ObstacleTests(IdentityElbow):
         r.run([world(60, raise_deg=-60)] * 80)
         self.assertAlmostEqual(r.state[2], 2048 - 60 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
 
+    def test_stop_below_the_board_line_holds_without_moving(self):
+        # Review 2026-12-18 (GPT) asked to hold at the line; pulling a pushed-down arm back up
+        # on S would be a stop that moves. It holds at the reading, never lower.
+        bus, state = make_bus()
+        state[2] = 1032
+        c = MirrorControl(bus, LIMITS, (2,), range_deg=120, goal=dict(state))
+        c.goal[2] = 850
+        state[2] = 825
+        c._hold_here()
+        self.assertEqual(c.goal[2], 825)
+
+    def test_lead_clamp_never_carries_a_goal_below_the_board_line(self):
+        # Review 2026-12-18 (GPT): at 5 deg/s the lead clamp sent 841 from a motor at 825.
+        r = Rig(joints=(2,), range_deg=120, speed_deg=5)
+        r.state[2] = 900
+        r.c = MirrorControl(r.bus, LIMITS, (2,), range_deg=120, speed_deg=5,
+                            goal=dict(r.state), clock=lambda: r.t, log=r.lines.append)
+        r.run([world(60, raise_deg=0)] * 15)
+        sent = []
+        r.bus.send_pose.side_effect = lambda pose: (sent.append(dict(pose)), r.state.update(
+            {m: (825 if m == 2 else v) for m, v in pose.items()}))
+        r.state[2] = 825
+        r.run([world(60, raise_deg=-30)] * 30)
+        self.assertTrue(sent)
+        self.assertGreaterEqual(min(p[2] for p in sent), arm_mirror.SHOULDER_BOARD_COUNTS)
+
     def test_start_below_the_board_line_is_not_pushed_up(self):
         bus, state = make_bus()
         state[2] = 831
@@ -415,6 +441,30 @@ class MirrorTests(IdentityElbow):
         self.assertEqual(r.state[3], here)
         r.run([world(80)] * 40)                            # their +20 deg moves the robot +20
         self.assertAlmostEqual(r.state[3] - here, 20 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+
+    def _press(self, r, key):
+        r.c.frame(dict(world(90), depth={"color_frame_number": 10**6 + r.n}), ord(key), r.t, r.t)
+        r.n += 1
+
+    def test_r_after_s_stays_stopped_until_g(self):
+        # Review 2026-12-18 (GPT): R must not re-arm an arm the operator stopped.
+        r = Rig(start_delay=0.0).run([world(90)] * 15)
+        self._press(r, "s")
+        self._press(r, "r")
+        r.run([world(90)] * 30)
+        self.assertEqual(r.c.state, "STOPPED")
+        self.assertIsNone(r.c.zero)
+        self._press(r, "g")
+        r.run([world(60)] * 15)                            # the new person engages here
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertEqual(r.state[3], 2048)
+
+    def test_r_is_ignored_in_absolute_mode(self):
+        r = Rig(robot_zero={2: 2048, 3: 2048, 4: 2048}, start_delay=0.0).run([world(90)] * 40)
+        zero = dict(r.c.zero)
+        self._press(r, "r")
+        self.assertEqual(r.c.zero, zero)
+        self.assertEqual(r.c.state, "LIVE")
 
     def test_r_keeps_the_range_measured_from_the_lock(self):
         r = Rig(range_deg=30, start_delay=0.0).run([world(90)] * 15)

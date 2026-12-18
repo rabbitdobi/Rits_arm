@@ -490,6 +490,8 @@ class MirrorControl:
         # down (bench 2026-12-18: unused ID 002 went 969 -> 837 over 40 losses).
         here = {m: self.goal[m] if abs(source[m] - self.goal[m]) <= HOLD_SLACK_COUNTS else source[m]
                 for m in self.goal}
+        # A stop never moves a motor: one already under the board line is held where it is
+        # (not pushed further), rather than pulled back up to the line.
         here = {m: max(self.limits[m][0], min(self.limits[m][1], v)) for m, v in here.items()}
         if here != self.goal:
             self.bus.send_pose(here)
@@ -723,15 +725,21 @@ class MirrorControl:
         elif key in (ord("g"), ord("G")) and self.state == "STOPPED":
             self._set("WAIT", "G pressed")
             self.steady, self.note = [], None
-        elif key in (ord("r"), ord("R")):
+        elif key in (ord("r"), ord("R")) and not self.absolute:
             # New operator: after the walk-in delay, their steady pose maps to where the robot
             # is now (no jump). Range limits, floor and blocked joints still come from the lock.
+            # Not in absolute mode (the new person's actual angles would move the arm), and a
+            # stop stays a stop: after S, R only re-maps and G still has to resume.
             self._hold_here()
             self.zero = self.start = None
             self.catching_up, self.resync = set(), False
             self.not_before = None
-            self._set("WAIT", "R pressed: recalibrate")
-            self.steady, self.note = [], None
+            self.steady = []
+            if self.state == "STOPPED":
+                self.note = "STOPPED | new operator: press G to start"
+            else:
+                self._set("WAIT", "R pressed: recalibrate")
+                self.note = None
 
         number = frame.get("depth", {}).get("color_frame_number")
         if number is not None and number == self.last_number:
@@ -936,6 +944,9 @@ class MirrorControl:
                     self._status(raw, False, captured)
                     self._record(captured, raw, verdicts, target, None, skeleton, depth, distance)
                     return
+                # The motor-lead clamp follows a motor that sagged or was pushed: never let it
+                # carry a goal below the board line or past a found obstacle.
+                step = {m: max(self.floor[m], min(self.ceiling[m], v)) for m, v in step.items()}
                 if step != self.goal:
                     self.bus.send_pose(step)
                     self.goal = sent = step

@@ -420,6 +420,10 @@ def run_mirror(bus, limits, args, stack):
     # ~2 degrees: the operator is holding the arm by hand at this moment.
     pose = bus.positions()
     floor = args.shoulder_floor
+    if (args.shoulder_board and not args.absolute and 2 in args.joints
+            and pose[2] < args.shoulder_board):
+        raise DemoError(f"Shoulder ID 002 reads {pose[2]}, below the board line {args.shoulder_board}: "
+                        "raise the upper arm (about 1050-1200) and start again. Mirror cancelled.")
     if floor is not None and not limits[2][0] <= floor <= min(pose[2], limits[2][1]):
         raise DemoError("Shoulder floor outside limits or above current position. Mirror cancelled.")
     goal = bus.enable(pose, limits, tolerance=25)
