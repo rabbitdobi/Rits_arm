@@ -40,6 +40,7 @@ def replay(h, s, e, opts, board, trace=None, audit=None):
         clock=lambda: t,
         start_delay=5.0,
         shoulder_down_deg=s.get("shoulder_down_deg", 15) or None,
+        shoulder_board=s.get("shoulder_board"),
         **opts
     )
     live = low = active = returns = rapid = lag = stops = 0

@@ -70,7 +70,10 @@ STALL_BACKOFF = int(2 * 4096 / 360)   # once blocked, stay this far off the obst
 STALL_LIGHT_COUNTS = int(3 * 4096 / 360)  # a smaller lag counts too if it lasts STALL_LIGHT_S
 STALL_LIGHT_S = 1.0
 STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
-SHOULDER_DOWN_DEG = 15.0  # default max shoulder travel downward (decreasing counts) from the start
+SHOULDER_DOWN_DEG = 15.0  # optional max shoulder travel downward from the start (--shoulder-down-deg)
+# The upper arm meets the board at ID 002 ~817-825 counts (bench 2026-12-16 and 12-18). The
+# shoulder never goes below this, whatever the start pose: a higher start has more way down.
+SHOULDER_BOARD_COUNTS = 850
 ABSOLUTE_LIMITS = {2: (-60.0, 90.0), 3: (0.0, 140.0), 4: (-80.0, 80.0)}  # robot degrees
 NAMES = ("base", "shoulder", "elbow", "wrist")
 MOTORS = (1, 2, 3, 4)
@@ -371,7 +374,8 @@ class MirrorControl:
 
     def __init__(self, bus, limits, joints=MOTORS, signs=(1, 1, 1, 1), gains=(1, 1, 1, 1),
                  range_deg=30.0, speed_deg=20.0, goal=None, clock=None, log=None, start_delay=0.0,
-                 robot_zero=None, absolute_limits=None, shoulder_down_deg=SHOULDER_DOWN_DEG,
+                 robot_zero=None, absolute_limits=None, shoulder_down_deg=None,
+                 shoulder_board=SHOULDER_BOARD_COUNTS,
                  adaptive_shoulder=False, soft_return=False, shoulder_floor=None,
                  depth_guard=False, audit_overlap=False, torso_compensation=0.0, recover_elbow=False):
         if goal is None:
@@ -399,6 +403,9 @@ class MirrorControl:
         self.ceiling = {m: 1 << 31 for m in MOTORS}
         if shoulder_down_deg is not None and robot_zero is None:  # relative mode only
             self.floor[2] = goal[2] - int(shoulder_down_deg * COUNTS_PER_DEG)
+        if shoulder_board is not None:
+            # A start already below the board line may not go down at all (never pushed up).
+            self.floor[2] = max(self.floor[2], min(shoulder_board, goal[2]))
         # A measured workcell limit may only tighten the existing bounds.
         if shoulder_floor is not None:
             if (robot_zero is not None or 2 not in self.joints or not isinstance(shoulder_floor, int)
@@ -715,6 +722,15 @@ class MirrorControl:
             self._hold_here()
         elif key in (ord("g"), ord("G")) and self.state == "STOPPED":
             self._set("WAIT", "G pressed")
+            self.steady, self.note = [], None
+        elif key in (ord("r"), ord("R")):
+            # New operator: after the walk-in delay, their steady pose maps to where the robot
+            # is now (no jump). Range limits, floor and blocked joints still come from the lock.
+            self._hold_here()
+            self.zero = self.start = None
+            self.catching_up, self.resync = set(), False
+            self.not_before = None
+            self._set("WAIT", "R pressed: recalibrate")
             self.steady, self.note = [], None
 
         number = frame.get("depth", {}).get("color_frame_number")

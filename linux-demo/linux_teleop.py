@@ -237,9 +237,12 @@ def arguments():
                         help="Compress downward relative shoulder travel over a 40 degree input span")
     mirror.add_argument("--soft-return", action="store_true",
                         help="Ramp the speed of individual joints after brief tracking loss")
-    mirror.add_argument("--shoulder-down-deg", type=float, default=15.0,
-                        help="Max shoulder (ID 002) travel downward from the start pose; the board "
-                             "is about 15-25 deg below a typical start (0 = only --range-deg)")
+    mirror.add_argument("--shoulder-down-deg", type=float, default=0.0,
+                        help="Optional extra limit on shoulder (ID 002) travel downward from the start "
+                             "pose (0 = none: only --shoulder-board and --range-deg)")
+    mirror.add_argument("--shoulder-board", type=int, default=850,
+                        help="Lowest ID 002 goal in encoder counts; the upper arm meets the board "
+                             "at about 817-825 (0 = off)")
     run = commands.add_parser("run")
     run.add_argument("--arm-port")
     run.add_argument("--calibration", type=Path)
@@ -268,7 +271,9 @@ def arguments():
                                                 or not 0 <= args.shoulder_floor <= 4095):
             parser.error("--shoulder-floor requires relative ID 002 and a value in [0, 4095]")
         if not 0 <= args.shoulder_down_deg <= 120:
-            parser.error("--shoulder-down-deg takes a value in [0, 120] (0 = only --range-deg)")
+            parser.error("--shoulder-down-deg takes a value in [0, 120] (0 = no extra limit)")
+        if not 0 <= args.shoulder_board <= 4095:
+            parser.error("--shoulder-board takes encoder counts in [0, 4095] (0 = off)")
         if not 5 <= args.speed_deg <= 180:
             parser.error("--speed-deg must be in [5, 180]")
     if args.command == "run":
@@ -406,7 +411,9 @@ def run_mirror(bus, limits, args, stack):
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
           f"+-{'/'.join(f'{r:g}' for r in args.range_deg)} deg from the start pose "
-          f"(shoulder down <= {args.shoulder_down_deg:g}), <= {args.speed_deg:g} deg/s.")
+          f"(shoulder >= {args.shoulder_board or 'no board limit'}"
+          f"{f', down <= {args.shoulder_down_deg:g}' if args.shoulder_down_deg else ''}), "
+          f"<= {args.speed_deg:g} deg/s. R recalibrates for a new operator.")
     input("Clear the arm's path, keep the power cutoff ready, hold the arm still in a raised\n"
           "start pose, then press Enter to lock the motors there (Ctrl+C cancels): ")
     stack.callback(report_hold, bus, args.arm_port)
@@ -434,6 +441,7 @@ def run_mirror(bus, limits, args, stack):
     log_file.write(json.dumps(dict(kind="settings", version=2, joints=args.joints, signs=args.signs,
                                    gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
                                    robot_zero=robot_zero, shoulder_down_deg=args.shoulder_down_deg,
+                                   shoulder_board=args.shoulder_board or None,
                                    torso_compensation=args.torso_compensation,
                                    depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
@@ -455,6 +463,7 @@ def run_mirror(bus, limits, args, stack):
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
                          start_delay=5.0, robot_zero=robot_zero,
                          shoulder_down_deg=args.shoulder_down_deg or None,
+                         shoulder_board=args.shoulder_board or None,
                          torso_compensation=args.torso_compensation,
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)

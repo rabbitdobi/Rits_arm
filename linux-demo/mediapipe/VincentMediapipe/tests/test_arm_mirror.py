@@ -214,12 +214,34 @@ class BaseTests(IdentityElbow):
 
 
 class ObstacleTests(IdentityElbow):
-    def test_shoulder_goes_down_at_most_15_deg_by_default(self):
-        r = Rig(joints=(2,), range_deg=45).run([world(60, raise_deg=0)] * 15)
+    def test_shoulder_down_deg_still_caps_travel_below_the_start(self):
+        r = Rig(joints=(2,), range_deg=45, shoulder_down_deg=15).run([world(60, raise_deg=0)] * 15)
         r.run([world(60, raise_deg=-40)] * 60)
         self.assertGreaterEqual(r.state[2], 2048 - int(15 * COUNTS_PER_DEG))
         r.run([world(60, raise_deg=30)] * 60)               # upward keeps the full range
         self.assertAlmostEqual(r.state[2], 2048 + 30 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+
+    def test_shoulder_stops_at_the_board_line_by_default(self):
+        # Bench 2026-12-18 14:01: start 1032, the operator lowered the arm 20-60 deg.
+        r = Rig(joints=(2,), range_deg=120, speed_deg=150)
+        r.state[2] = 1032
+        r.c = arm_mirror.MirrorControl(r.bus, LIMITS, (2,), range_deg=120, speed_deg=150,
+                                       goal=dict(r.state), clock=lambda: r.t, log=r.lines.append)
+        r.run([world(60, raise_deg=0)] * 15)
+        r.run([world(60, raise_deg=-60)] * 60)
+        self.assertEqual(r.state[2], arm_mirror.SHOULDER_BOARD_COUNTS)   # 16 deg down, not 15
+
+    def test_higher_start_gets_more_way_down(self):
+        r = Rig(joints=(2,), range_deg=120, speed_deg=150)
+        r.run([world(60, raise_deg=0)] * 15)                 # start 2048
+        r.run([world(60, raise_deg=-60)] * 80)
+        self.assertAlmostEqual(r.state[2], 2048 - 60 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+
+    def test_start_below_the_board_line_is_not_pushed_up(self):
+        bus, state = make_bus()
+        state[2] = 831
+        c = MirrorControl(bus, LIMITS, (2,), range_deg=120, goal=dict(state))
+        self.assertEqual(c.floor[2], 831)
 
     def test_motor_pushing_against_something_stops_pushing(self):
         # Bench 2026-12-16: the shoulder sat on the board at ~820 while its goal was ~520,
@@ -374,6 +396,33 @@ class MirrorTests(IdentityElbow):
         r.c.goal[3] = r.state[3] + 100          # a command the motor has not reached yet
         r.c._hold_here()
         self.assertEqual(r.c.goal[3], r.state[3])
+
+    def test_r_maps_a_new_operator_to_where_the_robot_is_without_a_jump(self):
+        # Bench 2026-12-18 14:01: operators swapped mid-run kept the first one's mapping,
+        # so the next person's relaxed arm read 18-59 deg below the first lock.
+        r = Rig(range_deg=90, start_delay=1.0).run([world(90)] * 30)
+        self.assertEqual(r.c.state, "LIVE")
+        r.run([world(120)] * 40)
+        here = r.state[3]
+        self.assertGreater(here, 2048 + 20 * COUNTS_PER_DEG)
+        r.c.frame(dict(world(60), depth={"color_frame_number": 10**6}), ord("r"), r.t, r.t)
+        self.assertEqual((r.c.state, r.c.reason), ("WAIT", "R pressed: recalibrate"))
+        r.run([world(60)] * 10)                            # walk-in delay: nothing moves
+        self.assertEqual(r.c.state, "WAIT")
+        self.assertEqual(r.state[3], here)
+        r.run([world(60)] * 20)                            # new person, steady: engages here
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertEqual(r.state[3], here)
+        r.run([world(80)] * 40)                            # their +20 deg moves the robot +20
+        self.assertAlmostEqual(r.state[3] - here, 20 * COUNTS_PER_DEG, delta=2 * COUNTS_PER_DEG)
+
+    def test_r_keeps_the_range_measured_from_the_lock(self):
+        r = Rig(range_deg=30, start_delay=0.0).run([world(90)] * 15)
+        r.run([world(115)] * 60)                           # +25 of 30
+        r.c.frame(dict(world(90), depth={"color_frame_number": 10**6}), ord("R"), r.t, r.t)
+        r.run([world(90)] * 15)
+        r.run([world(130)] * 60)                           # +40 more: still capped at +30
+        self.assertLessEqual(r.state[3], 2048 + int(30 * COUNTS_PER_DEG))
 
     def test_bench_case_flex_pause_then_extend_comes_back(self):
         # 2026-12-12 19:55: paused with the hand at the shoulder (109 deg), then extended.

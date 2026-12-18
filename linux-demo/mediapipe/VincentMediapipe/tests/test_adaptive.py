@@ -3,6 +3,7 @@ from test_arm_mirror import Rig, IdentityElbow, world, hide_wrist, COUNTS_PER_DE
 
 class AdaptiveTests(IdentityElbow):
     def rig(self, **opts):
+        opts.setdefault("shoulder_down_deg", 15)   # these cases were written for a 15 deg cap
         return Rig(joints=(2, 3), speed_deg=90, range_deg=45, **opts).run(
             [world(45)] * 18
         )

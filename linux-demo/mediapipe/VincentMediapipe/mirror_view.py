@@ -250,8 +250,9 @@ def render_mirror(
     for x, key, txt in [
         (24, "S", "Stop"),
         (181, "G", "Resume"),
-        (369, "V", "Raw / filtered"),
-        (664, "D", "Camera / depth / pose"),
+        (345, "R", "New operator"),
+        (560, "V", "Raw / filtered"),
+        (780, "D", "Camera / depth / pose"),
         (1044, "Q", "Exit"),
     ]:
         cv2.rectangle(out, (x, 561), (x + 31, 591), LINE, -1)
