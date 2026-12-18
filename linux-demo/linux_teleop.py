@@ -215,14 +215,14 @@ def arguments():
     mirror.add_argument("--joints", default="1,2,3,4", help="Motor IDs to move, e.g. 1 or 1,2 (others hold)")
     mirror.add_argument("--signs", default="1,1,1,1", help="Direction per ID 1-4: 1 or -1")
     mirror.add_argument("--gains", default="1,1,1,1", help="Robot degrees per human degree, per ID 1-4")
-    mirror.add_argument("--range-deg", default="45",
+    mirror.add_argument("--range-deg", default="120",
                         help="Max travel each way from the start pose: one value, or four for IDs 1-4 "
                              "(e.g. 90,45,60,45)")
     mirror.add_argument("--absolute", action="store_true",
                         help="Copy actual shoulder/elbow/wrist angles using calibration/robot_zero.json. "
                              "Off by default: with this table-mounted arm a hanging upper arm would "
                              "drive the robot's shoulder into the board")
-    mirror.add_argument("--speed-deg", type=float, default=90.0, help="Max joint speed in degrees per second")
+    mirror.add_argument("--speed-deg", type=float, default=150.0, help="Max joint speed in degrees per second")
     mirror.add_argument("--no-record", action="store_true",
                         help="Do not save the annotated camera video (output/mirror-TIME.mp4)")
     mirror.add_argument("--torso-compensation", type=float, default=0.0,
@@ -423,7 +423,7 @@ def run_mirror(bus, limits, args, stack):
     velocity = max(4, min(131, int(args.speed_deg / 1.374)))
     for motor in JOINTS:
         bus.write(motor, PROFILE_VELOCITY, velocity, 4)
-        # Unit 214.577 rev/min^2 (about 21.5 deg/s^2): 45 reaches 90 deg/s in about 0.1 s.
+        # Unit 214.577 rev/min^2 (about 21.5 deg/s^2): 45 reaches 150 deg/s in about 0.16 s.
         bus.write(motor, PROFILE_ACCELERATION, 45, 4)
 
     out_dir = VISION / "output"
