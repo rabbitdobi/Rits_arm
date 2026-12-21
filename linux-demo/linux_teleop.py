@@ -250,8 +250,10 @@ def arguments():
                              "crop around the wrist (for comparison)")
     mirror.add_argument("--no-wrist", action="store_true",
                         help="With --hand-port: fingers only, the hand's wrist servo stays put")
-    mirror.add_argument("--timed-hand", action="store_true",
-                        help="Experimental: use elapsed time for hand slew, up to two nominal steps per packet")
+    mirror.add_argument("--timed-hand", action=argparse.BooleanOptionalAction, default=True,
+                        help="Scale the hand's per-packet step by the real time between packets (up to "
+                             "two steps), so the fingers keep ~160 units/s when the camera loop runs "
+                             "slower than 20 Hz (default on; --no-timed-hand = fixed 8 per packet)")
     mirror.add_argument("--wrist-sign", type=int, choices=(1, -1), default=1,
                         help="-1 swaps which wrist stop the robot uses for 'palm to camera'")
     mirror.add_argument("--wrist-gain", type=float, default=1.0,
@@ -297,8 +299,6 @@ def arguments():
             parser.error("run needs --hand-port and/or --arm-port with --calibration")
         if args.arm_port and args.hand_port and Path(args.arm_port).resolve() == Path(args.hand_port).resolve():
             parser.error("Use different serial devices for the arm and hand")
-    if args.command == "mirror" and args.timed_hand and not args.hand_port:
-        parser.error("--timed-hand requires --hand-port (use mirror-hand)")
     if args.command == "mirror" and args.hand_port:
         if Path(args.arm_port).resolve() == Path(args.hand_port).resolve():
             parser.error("Use different serial devices for the arm and hand")
