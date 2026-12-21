@@ -242,7 +242,7 @@ def arguments():
                              "pose (0 = none: only --shoulder-board and --range-deg)")
     mirror.add_argument("--hand-port",
                         help="Arduino hand on the arm (e.g. /dev/ttyACM0): fingers and wrist rotation "
-                             "follow your right hand; O open hand, F fist, W wrist neutral")
+                             "follow your right hand (calibrates itself: open and close the hand a few times)")
     mirror.add_argument("--no-hand-roi", action="store_true",
                         help="With --hand-port: search the whole frame for the hand instead of a zoomed "
                              "crop around the wrist (for comparison)")
@@ -433,9 +433,10 @@ def run_mirror(bus, limits, args, stack):
         time.sleep(2)  # Opening the port resets the Uno: fingers open, wrist centred.
         hello = hand_port.read(hand_port.in_waiting or 1)
         print(f"Hand on {args.hand_port}: {'READY' if b'READY' in hello else 'connected (no READY seen)'}. "
-              f"Fingers{'' if args.no_wrist else ' and wrist rotation'} follow your right hand after "
-              "you calibrate: O open hand, F fist" + ("" if args.no_wrist else ", W wrist neutral (thumb up, palm facing sideways)")
-              + ".\nThe hand must be seen clearly: if it is not tracked, step a little closer.")
+              "No keys needed: once the arm is LIVE, open and close your right hand fully a few "
+              "times; the fingers then follow.\n"
+              + ("" if args.no_wrist else "The wrist turns with your forearm rotation (thumb up = middle). ")
+              + "If the hand is not tracked, step a little closer.")
     bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "

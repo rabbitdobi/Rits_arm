@@ -164,6 +164,11 @@ def run(args, live=None):
         if args.unified_preview:
             from unified_view import draw_unified_panel
         unified = UnifiedController(simulation_config)
+    auto_hand = None
+    if args.hand_targets:
+        # Live hand control: no keys needed (the operator stands away from the keyboard).
+        from auto_hand import AutoFingerRange
+        auto_hand = AutoFingerRange()
 
     with ExitStack() as stack:
         created_paths = []
@@ -359,6 +364,10 @@ def run(args, live=None):
             if unified is not None:
                 world = None if index is None else result.hand_world_landmarks[index]
                 frame["targets"] = unified.update(world, frame.get("depth"), timestamp_ms)
+                if auto_hand is not None:
+                    from auto_hand import apply as auto_apply
+                    auto_apply(auto_hand, unified, frame["targets"], world,
+                               (frame.get("human_arm") or {}).get("world_points"), timestamp_ms)
                 target_log.write(json.dumps(frame["targets"], allow_nan=False, separators=(",", ":")) + "\n")
             write_csv_frame(writer, frame)
             if samples_path is not None and frame_index % args.depth_samples_every == 0:

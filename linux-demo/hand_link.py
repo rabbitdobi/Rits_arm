@@ -99,46 +99,47 @@ class HandLink:
         self.last_stamp = stamp
 
         if paused:
-            self.status = "HAND HOLD | arm not LIVE (O/F/W still calibrate)"
-        elif not ok:
-            reason = fingers.get("reason", "no hand")
-            self.status = {"calibration_required": "HAND | show open hand: O, then fist: F (hold still)",
-                           "hand_unavailable": "HAND HOLD | right hand not seen (come closer / face palm to camera)",
-                           }.get(reason, f"HAND HOLD | {reason}")
-            if self.wrist and wrist.get("reason") == "neutral_required" and reason != "hand_unavailable":
-                self.status += "; W = wrist neutral"
-            message = targets.get("message")
-            if message and reason != "hand_unavailable" and not message.startswith("O: open hand"):
-                self.status += f" [{message}]"
-        if paused or not ok or not fresh:
+            self.status = "HAND HOLD | arm not LIVE"
             return None
-        if self.last_send is not None and now - self.last_send < INTERVAL:
+        if not ok and wrist_target is None:
+            reason = fingers.get("reason", "no hand")
+            if reason == "hand_unavailable":
+                self.status = "HAND HOLD | right hand not seen (step a little closer)"
+            else:
+                self.status = "HAND | " + (targets.get("message") or reason)
+            return None
+        if not fresh or (self.last_send is not None and now - self.last_send < INTERVAL):
             return None
 
-        self.fingers = [_slew(last, _clamp(round(t)), FINGER_STEP) for last, t in zip(self.fingers, digits)]
+        # Fingers and wrist move independently: whichever has no fresh target holds.
+        if ok:
+            self.fingers = [_slew(last, _clamp(round(t)), FINGER_STEP) for last, t in zip(self.fingers, digits)]
         values = list(self.fingers)
         if self.wrist:
             if wrist_target is not None:
                 self.wrist_value = _slew(self.wrist_value, wrist_target, WRIST_STEP)
             values.append(self.wrist_value)
+        elif not ok:
+            return None
         packet = (",".join(map(str, values)) + "\n").encode("ascii")
         if self.port.write(packet) != len(packet):
             raise OSError("Arduino serial write incomplete")
         self.last_send = now
         self.sent += 1
         if self.log is not None:
-            self.log(dict(kind="hand", t=round(now, 3), values=values,
-                          wrist_valid=wrist_target is not None))
+            self.log(dict(kind="hand", t=round(now, 3), values=values, fingers_valid=ok,
+                          wrist_valid=wrist_target is not None, wrist_reason=wrist.get("reason")))
+        finger_text = ",".join(map(str, self.fingers)) if ok else "fingers hold (" + (
+            targets.get("message") or fingers.get("reason", "?")) + ")"
         wrist_text = ""
         if self.wrist:
             if self.old_firmware:
                 wrist_text = " | wrist: OLD FIRMWARE, upload arduino/arduinohand"
             elif wrist_target is None:
-                wrist_text = f" wrist {self.wrist_value} (hold; " + (
-                    "press W" if wrist.get("reason") == "neutral_required" else "palm too tilted") + ")"
+                wrist_text = f" | wrist {self.wrist_value} hold ({wrist.get('reason', '?')})"
             else:
-                wrist_text = f" wrist {self.wrist_value}"
-        self.status = "HAND LIVE " + ",".join(map(str, self.fingers)) + wrist_text
+                wrist_text = f" | wrist {self.wrist_value}"
+        self.status = "HAND LIVE " + finger_text + wrist_text
         return packet
 
 
