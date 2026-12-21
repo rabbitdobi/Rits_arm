@@ -47,6 +47,8 @@ def parse_args(argv=None):
     parser.add_argument("--reference-cm", type=positive_distance, default=40.,
                         help="Measured camera-to-palm distance when pressing C (default: 40 cm)")
     parser.add_argument("--unified-preview", action="store_true", help="Simulation-only fingers, wrist and arm; O/F/W/Space calibrate, R resets")
+    parser.add_argument("--hand-targets", action="store_true",
+                        help="Finger and wrist-twist targets for a live hand (O/F/W calibrate); no extra panel")
     parser.add_argument("--teleop-config", type=Path, help="Unverified simulation model JSON")
     parser.add_argument("--log-depth-patches", action="store_true", help="Include right-arm depth patches in human-arm JSONL")
     parser.add_argument("--right-arm-only", action="store_true", help="Keep right arm and torso references only")
@@ -70,6 +72,8 @@ def parse_args(argv=None):
         if not args.realsense:
             parser.error("--arm-retarget requires --realsense")
         args.arm_tracking = True
+    if args.hand_targets and args.no_hands:
+        parser.error("--hand-targets needs the hand model: drop --no-hands")
     if args.log_depth_patches and not (args.realsense and args.arm_tracking):
         parser.error("--log-depth-patches requires --realsense and --arm-tracking")
     return args
@@ -114,8 +118,9 @@ def run(args, live=None):
     control_path = output.with_suffix(".control.jsonl") if args.control_preview else None
     if control_path is not None and control_path.exists():
         raise SystemExit(f"Recording already exists: {control_path}. Choose a new --csv path.")
-    target_path = output.with_suffix(".targets.jsonl") if args.unified_preview else None
-    target_config_path = output.with_suffix(".targets.config.json") if args.unified_preview else None
+    targets_wanted = args.unified_preview or args.hand_targets
+    target_path = output.with_suffix(".targets.jsonl") if targets_wanted else None
+    target_config_path = output.with_suffix(".targets.config.json") if targets_wanted else None
     human_path = output.with_suffix(".human-arm.jsonl") if args.arm_tracking else None
     human_csv_path = output.with_suffix(".human-arm.csv") if args.arm_tracking else None
     depth_path = output.with_suffix(".depth.csv") if args.realsense else None
@@ -142,16 +147,17 @@ def run(args, live=None):
     from recording import VideoRecorder
 
     simulation_config = None
-    if args.teleop_config and (args.unified_preview or args.arm_retarget):
+    if args.teleop_config and (targets_wanted or args.arm_retarget):
         simulation_config = json.loads(args.teleop_config.read_text())
     unified = retarget = None
     if args.arm_retarget:
         from human_arm_view import draw_retarget_status
         retarget = WristRetargetPreview(use_filtered=args.arm_smoothing_ms > 0,
                                        gain=args.arm_retarget_gain, config=simulation_config)
-    if args.unified_preview:
+    if targets_wanted:
         from unified_control import UnifiedController
-        from unified_view import draw_unified_panel
+        if args.unified_preview:
+            from unified_view import draw_unified_panel
         unified = UnifiedController(simulation_config)
 
     with ExitStack() as stack:
@@ -206,7 +212,10 @@ def run(args, live=None):
             with target_config_path.open("x", encoding="utf-8") as config_file:
                 created_paths.append(target_config_path)
                 json.dump(unified.model.config, config_file, indent=2, allow_nan=False)
-            print(f"SIMULATION ONLY: {target_path.resolve()}\nHold poses steady. O=open, F=fist, W=wrist neutral, Space=arm origin, R=reset", file=sys.stderr)
+            if args.unified_preview:
+                print(f"SIMULATION ONLY: {target_path.resolve()}\nHold poses steady. O=open, F=fist, W=wrist neutral, Space=arm origin, R=reset", file=sys.stderr)
+            else:
+                print(f"Hand targets: {target_path.resolve()}\nHold each pose still: O=open hand, F=fist, W=wrist neutral", file=sys.stderr)
         human_log = human_writer = None
         if human_path is not None:
             human_log = stack.enter_context(human_path.open("x", encoding="utf-8"))
@@ -346,6 +355,11 @@ def run(args, live=None):
                     display = cap.depth_view() if view == "Depth" else cv2.flip(image, 1)
                     display = render_mirror(display, frame["human_arm"], live, fps, elapsed_ms,
                                             show_stabilized, view, video_output is not None)
+                    hand_status = getattr(live, "hand_status", None)
+                    if hand_status:
+                        # Right panel, under the Depth/Range line.
+                        cv2.putText(display, hand_status[:62], (665, 538),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .44, (120, 230, 120), 1, cv2.LINE_AA)
                 else:
                     display = cv2.flip(image, 1)
                     if not args.no_trails:
@@ -371,7 +385,7 @@ def run(args, live=None):
                         else:
                             draw_metric_depth(depth_display, frame["depth"], frame.get("control", {}).get("flexion", {}))
                         display = np.hstack((display, depth_display))
-                    if unified is not None:
+                    if args.unified_preview:
                         import numpy as np
                         display = np.hstack((display, draw_unified_panel(frame["targets"], unified.model, display.shape[0])))
                     if retarget is not None:
@@ -420,7 +434,7 @@ def run(args, live=None):
                         unified.calibrate_wrist()
                     elif key == 32:
                         unified.capture_origin()
-                    elif key in (ord("r"), ord("R")):
+                    elif key in (ord("r"), ord("R")) and args.unified_preview:
                         unified.reset()
                 if controller is not None and not args.realsense:
                     if key in (ord("c"), ord("C")):

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-word launcher for the Linux arm demo. Run from anywhere:
-#   ./demo.sh check | camera | teach | arm | mirror | hand | both | release
+#   ./demo.sh check | camera | teach | arm | mirror | mirror-hand | hand | both | release
 # Override ports or the calibration file with ARM=..., HAND=..., CAL=... before the command.
 set -euo pipefail
 
@@ -131,6 +131,18 @@ PY
         shift
         python linux_teleop.py mirror --arm-port "$ARM" "$@"
         ;;
+    mirror-hand)
+        # Arm mirroring plus the Arduino hand mounted on it: fingers and wrist rotation.
+        need_port "$ARM"
+        need_port "$HAND"
+        shift
+        python linux_teleop.py mirror --arm-port "$ARM" --hand-port "$HAND" "$@"
+        ;;
+    wrist-limits)
+        # Find the hand's wrist-rotation end stops (palm side / back side) by typing values.
+        need_port "$HAND"
+        python wrist_limits.py --hand-port "$HAND"
+        ;;
     upload)
         # Copy new or changed logs (gzipped) and mirror videos to the PRIVATE repository
         # Rits_arm-bench (branch main; this code repository is public, so videos never go
@@ -252,6 +264,10 @@ Usage: ./demo.sh <step>
   zero     record the robot's straight-arm pose once: mirror then copies actual angles
   mirror   copy your right arm's joint angles to the robot (no teach)
            extra options pass through, e.g. ./demo.sh mirror --joints 1 --signs -1,1,1,1
+  mirror-hand  mirror + the Arduino hand on the arm: fingers and wrist rotation follow
+           your right hand (keys: O open hand, F fist, W wrist neutral). Options as mirror,
+           plus --no-wrist, --wrist-sign -1, --wrist-gain 0.5
+  wrist-limits  find and save the hand's wrist-rotation stops (once, before mirror-hand)
   hand     Arduino five-finger output only
   both     arm + hand together
   release  turn off arm torque (support the arm first)

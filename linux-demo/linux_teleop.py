@@ -240,6 +240,15 @@ def arguments():
     mirror.add_argument("--shoulder-down-deg", type=float, default=0.0,
                         help="Optional extra limit on shoulder (ID 002) travel downward from the start "
                              "pose (0 = none: only --shoulder-board and --range-deg)")
+    mirror.add_argument("--hand-port",
+                        help="Arduino hand on the arm (e.g. /dev/ttyACM0): fingers and wrist rotation "
+                             "follow your right hand; O open hand, F fist, W wrist neutral")
+    mirror.add_argument("--no-wrist", action="store_true",
+                        help="With --hand-port: fingers only, the hand's wrist servo stays put")
+    mirror.add_argument("--wrist-sign", type=int, choices=(1, -1), default=1,
+                        help="Flip the hand's wrist rotation direction (-1)")
+    mirror.add_argument("--wrist-gain", type=float, default=1.0,
+                        help="Hand wrist servo degrees per degree of palm twist (0-3)")
     mirror.add_argument("--shoulder-board", type=int, default=850,
                         help="Lowest ID 002 goal in encoder counts; the upper arm meets the board "
                              "at about 817-825 (0 = off)")
@@ -281,6 +290,11 @@ def arguments():
             parser.error("run needs --hand-port and/or --arm-port with --calibration")
         if args.arm_port and args.hand_port and Path(args.arm_port).resolve() == Path(args.hand_port).resolve():
             parser.error("Use different serial devices for the arm and hand")
+    if args.command == "mirror" and args.hand_port:
+        if Path(args.arm_port).resolve() == Path(args.hand_port).resolve():
+            parser.error("Use different serial devices for the arm and hand")
+        if not 0 < args.wrist_gain <= 3:
+            parser.error("--wrist-gain must be in (0, 3]")
     return args
 
 
@@ -407,6 +421,18 @@ def run_mirror(bus, limits, args, stack):
               "After you hold still the robot first moves slowly (30 deg/s) to your pose.")
     else:
         print("Relative mode: each joint copies your changes from the start pose.")
+    hand_port = None
+    if args.hand_port:
+        import serial
+
+        hand_port = stack.enter_context(serial.Serial(args.hand_port, 115200, timeout=0,
+                                                      write_timeout=.15, exclusive=True))
+        time.sleep(2)  # Opening the port resets the Uno: fingers open, wrist centred.
+        hello = hand_port.read(hand_port.in_waiting or 1)
+        print(f"Hand on {args.hand_port}: {'READY' if b'READY' in hello else 'connected (no READY seen)'}. "
+              f"Fingers{'' if args.no_wrist else ' and wrist rotation'} follow your right hand after "
+              "you calibrate: O open hand, F fist" + ("" if args.no_wrist else ", W wrist neutral (palm facing the camera)")
+              + ".\nThe hand must be seen clearly: if it is not tracked, step a little closer.")
     bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
@@ -449,7 +475,10 @@ def run_mirror(bus, limits, args, stack):
                                    torso_compensation=args.torso_compensation,
                                    depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
-                                   start_goal=goal, limits=limits)) + "\n")
+                                   start_goal=goal, limits=limits,
+                                   hand=None if not args.hand_port else dict(
+                                       port=args.hand_port, wrist=not args.no_wrist,
+                                       wrist_sign=args.wrist_sign, wrist_gain=args.wrist_gain))) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
           f"mirroring starts by itself. Log: {log_path}")
     from main import parse_args, run
@@ -471,7 +500,23 @@ def run_mirror(bus, limits, args, stack):
                          torso_compensation=args.torso_compensation,
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)
-    vision = ["--realsense", "--no-trails", "--arm-tracking", "--right-arm-only", "--no-hands"]
+    vision = ["--realsense", "--no-trails", "--arm-tracking", "--right-arm-only"]
+    vision += ["--hand-targets"] if hand_port is not None else ["--no-hands"]
+    controller = live
+    if hand_port is not None:
+        from hand_link import HandLink, MirrorWithHand, load_wrist
+        # Own file: the arm log's tools expect one arm row per line.
+        hand_log = stack.enter_context((out_dir / f"hand-{stamp}.jsonl").open("x", encoding="utf-8"))
+        wrist_cal, measured = load_wrist()
+        wrist_on = not args.no_wrist and measured
+        if not args.no_wrist and not measured:
+            print("Hand wrist stays OFF: no calibration/hand_wrist.json yet. Measure the stops with "
+                  "./demo.sh wrist-limits; fingers still follow.")
+        elif wrist_on:
+            print(f"Hand wrist stops {wrist_cal}; it first turns slowly to neutral {wrist_cal['neutral']}.")
+        hand = HandLink(hand_port, wrist=wrist_on, wrist_sign=args.wrist_sign,
+                        wrist_gain=args.wrist_gain, wrist_cal=wrist_cal, log=lambda entry: hand_log.write(json.dumps(entry) + "\n"))
+        controller = MirrorWithHand(live, hand)
     if args.log_depth_patches:
         vision.append("--log-depth-patches")
     if not args.no_record:
@@ -479,7 +524,9 @@ def run_mirror(bus, limits, args, stack):
         video = out_dir / f"mirror-{stamp}.mp4"
         vision += ["--record", str(video)]
         print(f"Video: {video}")
-    run(parse_args(vision), live=live)
+    run(parse_args(vision), live=controller)
+    if hand_port is not None:
+        print(f"Hand packets sent: {hand.sent}")
     print(f"Mirror log saved: {log_path}. Upload with ./demo.sh upload")
     return 0
 
