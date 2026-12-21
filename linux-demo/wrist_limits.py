@@ -58,6 +58,10 @@ def main():
             elif (oks := [l.strip() for l in reply.splitlines() if l.startswith("OK servo=")]) and \
                     oks[-1].endswith(f"wrist={value}"):
                 confirmed = value
+            elif oks and "wrist=" in oks[-1] and "unchanged" not in oks[-1]:
+                print(f"The Arduino moved the wrist to {oks[-1].rsplit('wrist=', 1)[1]}, not {value}: it still runs "
+                      "the old firmware that squeezes the wrist into 45-135. Upload "
+                      "arduino/arduinohand/arduinohand.ino (WRIST_MIN 0, WRIST_MAX 180) and start again.")
             elif "OK servo=" in reply and "wrist=" not in reply:
                 print("The Arduino ignores the wrist (old firmware). Upload arduino/arduinohand/arduinohand.ino.")
             else:
