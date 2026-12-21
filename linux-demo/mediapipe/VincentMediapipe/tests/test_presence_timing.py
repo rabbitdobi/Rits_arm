@@ -87,33 +87,33 @@ class TimedTests(unittest.TestCase):
         return self.hand.fingers[0], self.hand.wrist_value
 
     def test_bounded_rate_and_reacquisition(self):
-        self.assertEqual(self.move(1, 0), (172, 96))
-        self.assertEqual(self.move(2, .075), (160, 105))
-        self.assertEqual(self.move(3, .275), (144, 117))
-        self.assertEqual(self.move(4, .6), (136, 123))
-        self.assertEqual(self.move(5, .7, pause=True), (136, 123))
-        self.assertEqual(self.move(6, .8), (128, 129))
+        self.assertEqual(self.move(1, 0), (164, 96))
+        self.assertEqual(self.move(2, .075), (140, 105))
+        self.assertEqual(self.move(3, .275), (108, 117))
+        self.assertEqual(self.move(4, .6), (92, 123))
+        self.assertEqual(self.move(5, .7, pause=True), (92, 123))
+        self.assertEqual(self.move(6, .8), (76, 129))
 
     def test_missing_channel_has_no_time_credit(self):
         self.move(1, 0)
-        self.assertEqual(self.move(2, .1, digits=None), (172, 108))
-        self.assertEqual(self.move(3, .2, wrist=None), (164, 108))
-        self.assertEqual(self.move(4, .3), (148, 114))
+        self.assertEqual(self.move(2, .1, digits=None), (164, 108))
+        self.assertEqual(self.move(3, .2, wrist=None), (148, 108))
+        self.assertEqual(self.move(4, .3), (116, 114))
 
     def test_stale_capture_and_old_frame_are_rejected(self):
         self.move(10, 0)
         self.move(9, .1)
         self.move(10, .2)
         self.assertEqual(self.hand.sent, 1)
-        self.assertEqual(self.move(11, .3), (164, 102))
+        self.assertEqual(self.move(11, .3), (148, 102))
 
     def test_confirm_reversal_on_affected_finger_only(self):
         self.move(1, 0)
         self.move(2, .1)
         self.move(3, .2, (180, 0, 0, 0, 0))
-        self.assertEqual(self.hand.fingers[:2], [156, 140])
+        self.assertEqual(self.hand.fingers[:2], [132, 100])
         self.move(4, .3, (180, 0, 0, 0, 0))
-        self.assertEqual(self.hand.fingers[:2], [172, 124])
+        self.assertEqual(self.hand.fingers[:2], [164, 68])
 
     def test_step_response_with_94ms_packets(self):
         def response(timed):
@@ -125,5 +125,5 @@ class TimedTests(unittest.TestCase):
                 times.append((n * 94, hand.fingers[0], hand.wrist_value))
             return next(t for t, f, w in times if f <= 18), next(t for t, f, w in times if w >= 171)
 
-        self.assertEqual(response(False), (1974, 1316))
-        self.assertEqual(response(True), (1034, 752))
+        self.assertEqual(response(False), (1034, 1316))
+        self.assertEqual(response(True), (564, 752))

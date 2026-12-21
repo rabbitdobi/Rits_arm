@@ -18,7 +18,7 @@ from collections import deque
 from pathlib import Path
 
 INTERVAL = 0.05          # seconds between packets (20 Hz)
-FINGER_STEP = 8          # max change per packet: 160 units/s
+FINGER_STEP = 16         # max change per 50 ms packet: 320 units/s (8 lagged ~0.5 s behind a fist)
 WRIST_STEP = 6           # max change per packet: 120 units/s
 MAX_STEP_SECONDS = .10   # never spend more than two ticks of motion on one packet
 WRIST_FILE = Path(__file__).resolve().parent / "calibration" / "hand_wrist.json"

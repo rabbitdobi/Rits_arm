@@ -45,7 +45,7 @@ class HandLinkTest(unittest.TestCase):
         port = FakePort()
         link = HandLink(port, wrist_cal=CAL)
         self.run_frames(link, [frame(1, (0,) * 5)])
-        self.assertEqual(port.written[-1], "172,172,172,172,172,95\n")  # wrist starts at neutral
+        self.assertEqual(port.written[-1], "164,164,164,164,164,95\n")  # wrist starts at neutral
 
     def test_no_hand_sends_nothing(self):
         port = FakePort()

@@ -252,8 +252,8 @@ def arguments():
                         help="With --hand-port: fingers only, the hand's wrist servo stays put")
     mirror.add_argument("--timed-hand", action=argparse.BooleanOptionalAction, default=True,
                         help="Scale the hand's per-packet step by the real time between packets (up to "
-                             "two steps), so the fingers keep ~160 units/s when the camera loop runs "
-                             "slower than 20 Hz (default on; --no-timed-hand = fixed 8 per packet)")
+                             "two steps), so the fingers keep ~320 units/s when the camera loop runs "
+                             "slower than 20 Hz (default on; --no-timed-hand = fixed 16 per packet)")
     mirror.add_argument("--wrist-sign", type=int, choices=(1, -1), default=1,
                         help="-1 swaps which wrist stop the robot uses for 'palm to camera'")
     mirror.add_argument("--wrist-gain", type=float, default=1.0,
