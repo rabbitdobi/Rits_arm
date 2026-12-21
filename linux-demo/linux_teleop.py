@@ -434,7 +434,7 @@ def run_mirror(bus, limits, args, stack):
         hello = hand_port.read(hand_port.in_waiting or 1)
         print(f"Hand on {args.hand_port}: {'READY' if b'READY' in hello else 'connected (no READY seen)'}. "
               f"Fingers{'' if args.no_wrist else ' and wrist rotation'} follow your right hand after "
-              "you calibrate: O open hand, F fist" + ("" if args.no_wrist else ", W wrist neutral (palm facing the camera)")
+              "you calibrate: O open hand, F fist" + ("" if args.no_wrist else ", W wrist neutral (thumb up, palm facing sideways)")
               + ".\nThe hand must be seen clearly: if it is not tracked, step a little closer.")
     bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"

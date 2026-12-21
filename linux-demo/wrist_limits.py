@@ -1,10 +1,10 @@
 """Find the hand's wrist-rotation end stops and save them to calibration/hand_wrist.json.
 
 Type a servo value (0-180) and Enter: the wrist turns there slowly, fingers stay open.
-  palm     save the current value as the palm-side stop (palm faces the camera)
-  back     save the current value as the back-side stop (back of the hand faces the camera)
-  neutral  save the pose the robot hand should take when you press W in mirror-hand
-           (your palm facing the camera)
+  palm     save the current value as one end stop (turn as far as it goes one way)
+  back     save the current value as the other end stop
+  neutral  optional: the mid pose (palm facing the side, thumb up). Left out, the middle
+           of the two stops is used, which is normally that pose
   q        save and quit
 Needs the six-value firmware (arduino/arduinohand/arduinohand.ino, WRIST_MIN 0, WRIST_MAX 180).
 """
