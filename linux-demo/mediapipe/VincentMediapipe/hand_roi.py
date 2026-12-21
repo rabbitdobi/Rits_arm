@@ -141,16 +141,32 @@ class HandFinder:
         if self.roi is not None:
             raw = self._detect(self.crop_detector, crop(image, self.roi), timestamp_ms, "last_crop_ts")
             result = nearest_to_wrist(to_frame(raw, self.roi, w, h), wrist, self.roi, w, h)
-        found = self.select(result) is not None
+        index = self.select(result)
+        found = index is not None
         source = "crop" if found else None
         if self.since_full >= (self.check_every if found else self.lost_every):
             self.since_full = 0
             self.stats["full_scans"] += 1
             full = self._detect(self.full_detector, image, timestamp_ms, "last_full_ts", mp_full)
-            if not found and self.select(full) is not None:
-                result, source = full, "full"
+            other = self.select(full)
+            if other is not None:
+                # Only displace a working crop when Pose independently favours
+                # the full-frame right wrist by a clear margin.
+                prefer_full = not found
+                if found and wrist is not None:
+                    def distance(p):
+                        return math.hypot(p.x * w - wrist[0], p.y * h - wrist[1])
+                    candidate = distance(full.hand_landmarks[other][0])
+                    current = distance(result.hand_landmarks[index][0])
+                    prefer_full = (current > 0.5 * self.roi[2] and candidate < 0.3 * self.roi[2]
+                                   and current - candidate > 0.15 * self.roi[2])
+                if prefer_full:
+                    result, source, index = full, "full", other
         self.source = source
         self.stats[source or "missed"] += 1
-        index = self.select(result) if found else None
-        self.last_hand = result.hand_landmarks[index] if index is not None else None
+        # An unanchored full-frame hit must not seed a crop on a bystander.
+        if source == "full" and wrist is None:
+            self.last_hand = None
+        else:
+            self.last_hand = result.hand_landmarks[index] if index is not None else None
         return result

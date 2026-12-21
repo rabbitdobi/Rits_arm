@@ -16,7 +16,7 @@ States
   LIVE    each joint follows sign * gain * (human change since engage), within +-range
           of the start pose, at most speed deg/s. A bad frame holds the arm where it is;
           more than HOLD_TO_WAIT s without tracking returns to WAIT (re-engages, no jump).
-  STOPPED operator pressed S. Only G resumes (through WAIT).
+  STOPPED G resumes a manual stop via WAIT. A travel conflict requires a new lock.
 Whenever motion stops (S, loss, glitch hold) the goal is set to where the motors are,
 so no queued move keeps running.
 """
@@ -269,13 +269,16 @@ class Fusion:
     def __init__(self):
         self.diffs = {n: [] for n in FUSED}
         self.elbow_offset = 0.0
+        self.previous_depth = None
+        self.previous_elbow = None
 
     def bias(self, n):
         d = sorted(self.diffs[n])
         return d[len(d) // 2] if len(d) >= 5 else 0.0
 
-    def __call__(self, world, depth):
+    def __call__(self, world, depth, *, checked_depth=None):
         if world is None:
+            self.previous_depth = self.previous_elbow = None
             return None, {}
         fused, source = dict(world), {}
         if world.get("elbow") is not None:
@@ -290,6 +293,20 @@ class Fusion:
                 # ...so that losing depth does not snap the angle back (it decays instead).
                 self.elbow_offset *= ELBOW_OFFSET_DECAY
                 fused["elbow"], source["elbow"] = mapped + self.elbow_offset, "world"
+            # The calibration table can amplify a modest Pose change into a
+            # large bend. Keep an already consistent depth track only when
+            # raw XYZ, stabilized XYZ and the *uncalibrated* pose corroborate it.
+            if (checked_depth is not None and d is not None and self.previous_depth is not None
+                    and self.previous_elbow is not None and abs(d - checked_depth) <= 8
+                    and abs(d - self.previous_depth) <= 10 and abs(d - self.previous_elbow) <= 18
+                    and abs(d - world["elbow"]) <= 15 and mapped - d > ELBOW_AGREE_DEG):
+                # Keep the fallback estimator independent of this correction.
+                fused["elbow"] = d
+                source["elbow"] = "depth_consensus"
+        # A normal fused observation can seed continuity after a brief
+        # quality dropout. Only the current checked sample may override Pose.
+        self.previous_depth = depth.get("elbow") if source.get("elbow") in ("fused", "depth_consensus") else None
+        self.previous_elbow = fused.get("elbow")
         for n in FUSED:
             if n == "elbow":
                 continue
@@ -377,7 +394,8 @@ class MirrorControl:
                  robot_zero=None, absolute_limits=None, shoulder_down_deg=None,
                  shoulder_board=SHOULDER_BOARD_COUNTS,
                  adaptive_shoulder=False, soft_return=False, shoulder_floor=None,
-                 depth_guard=False, audit_overlap=False, torso_compensation=0.0, recover_elbow=False):
+                 depth_guard=False, audit_overlap=False, torso_compensation=0.0, recover_elbow=False,
+                 elbow_consensus=False):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -418,6 +436,7 @@ class MirrorControl:
         self.torso_compensation = torso_compensation
         self.torso = None
         self.depth_guard = depth_guard
+        self.elbow_consensus = elbow_consensus
         if recover_elbow and (robot_zero is not None or not {2, 3}.issubset(self.joints)):
             raise ValueError("Elbow recovery requires relative shoulder and elbow control")
         self.recover_elbow = recover_elbow
@@ -432,11 +451,15 @@ class MirrorControl:
         self.soft_return = soft_return
         self.interrupted = {}
         self.returned_at = {}
+        self.stall_check_t = None
         self.stall = {}                 # motor -> (time, position) when it started lagging
         # Goals lead a motor by at most two steps, so at low speeds the lag never reaches
         # STALL_COUNTS: scale the threshold down with them.
         self.stall_counts = min(STALL_COUNTS, int(1.5 * self.max_step))
         self.blocked = {}               # motor -> position where it was found stuck
+        self.fault = None               # latched: a new lock is required after a limit conflict
+        self.tracking = "WAIT"          # per-frame evidence, separate from the engagement state
+        self.telemetry = None
         self.resent = {}                # motor -> when its back-off goal was last sent
         self.filters = {n: AngleFilter(circular=(n == "base")) for n in NAMES}
         self.state, self.reason = "WAIT", "starting"
@@ -471,7 +494,10 @@ class MirrorControl:
         self.state, self.reason = state, reason
 
     def _positions(self):
-        return self.bus.fast_positions()
+        positions = self.bus.fast_positions()
+        sample = getattr(self.bus, "telemetry", None)
+        self.telemetry = sample if isinstance(sample, dict) else None
+        return positions
 
     def _hold_here(self):
         """Stop any queued motion: command the motors to where they are now.
@@ -510,10 +536,12 @@ class MirrorControl:
                      operator_z=None if distance is None else round(distance, 3), verdict=verdicts,
                      filtered={n: (None if f.value is None else round(f.value, 2)) for n, f in self.filters.items()},
                      goal=self.goal, target=target, sent=sent, present=self.present,
-                     blocked=self.blocked or None)
+                     blocked=self.blocked or None, tracking=self.tracking,
+                     telemetry=self.telemetry, fault=self.fault, stall_check_t=self.stall_check_t,
+                     blocked_bounds={m: self._bounds(m) for m in self.blocked})
         if self.torso_compensation:
             entry["torso_yaw"] = self.torso
-        if self.depth_guard or self.audit_overlap:
+        if self.depth_guard or self.audit_overlap or self.elbow_consensus:
             entry.update(depth_status=self.depth_status, shadow_elbow=self.shadow_elbow,
                          recovered_elbow=self.recovered)
         self.log(json.dumps(entry, separators=(",", ":")))
@@ -592,21 +620,29 @@ class MirrorControl:
         self.last_send = self.clock()
         self.last_good = now
 
+    def _bounds(self, m):
+        low, high = self.limits[m]
+        if m not in self.absolute:
+            low = max(low, self.home[m] - self.ranges[m])
+            high = min(high, self.home[m] + self.ranges[m])
+        return max(low, self.floor[m]), min(high, self.ceiling[m])
+
     def _check_stall(self, now):
         """Stop pushing a motor that lags its goal without moving (it is against something).
 
         Two tiers: a lag over stall_counts for STALL_S, or over STALL_LIGHT_COUNTS for
-        STALL_LIGHT_S (contact just short of a capped goal). On the seven bench logs both
-        fired only on ID 002 at 816-830 counts, where it sits on the board. The goal backs
-        off a little and is capped on that side for the rest of the run.
+        STALL_LIGHT_S. Lag can indicate either contact or load. Back off and
+        cap that direction, or latch a stop if the retreat has no valid range.
         """
         for m in self.joints:
             gap = self.goal[m] - self.present[m]
-            if m in self.blocked and abs(self.present[m] - self.blocked[m]) <= STALL_MOVED:
-                # Goal writes are not acknowledged: if the back-off was lost, send it again.
-                if gap and now - self.resent.get(m, float("-inf")) >= STALL_RESEND_S:
-                    self.bus.send_pose(dict(self.goal))
-                    self.resent[m] = now
+            # Retry a lost retreat only while the lag is small. Never reissue a
+            # large pushing command just before declaring a travel conflict.
+            if (m in self.blocked and 0 < abs(gap) <= STALL_LIGHT_COUNTS
+                    and abs(self.present[m] - self.blocked[m]) <= STALL_MOVED
+                    and now - self.resent.get(m, float("-inf")) >= STALL_RESEND_S):
+                self.bus.send_pose(dict(self.goal))
+                self.resent[m] = now
             if abs(gap) <= STALL_LIGHT_COUNTS:
                 self.stall.pop(m, None)
                 continue
@@ -618,19 +654,48 @@ class MirrorControl:
             waited = now - since[0]
             if not (waited >= STALL_LIGHT_S or (abs(gap) > self.stall_counts and waited >= STALL_S)):
                 continue
-            here = self.present[m]
-            if gap < 0:
-                self.floor[m] = max(self.floor[m], here + STALL_BACKOFF)
-            else:
-                self.ceiling[m] = min(self.ceiling[m], here - STALL_BACKOFF)
+            self._retreat(m, now)
+            if self.fault:
+                return
+
+    def _retreat(self, m, now):
+        """Apply an observed stall, independent of the timer that detected it."""
+        gap = self.goal[m] - self.present[m]
+        here = self.present[m]
+        low, high = self._bounds(m)
+        if gap < 0:
+            low = max(low, here + STALL_BACKOFF)
+        else:
+            high = min(high, here - STALL_BACKOFF)
+        if low >= high:
+            # No room to retreat. Do not push through the board or discard
+            # a previously detected obstacle. Hold all axes at the reading.
+            self.fault = dict(motor=m, measured=here, previous_goal=self.goal[m],
+                              proposed_low=low, proposed_high=high)
             self.blocked[m] = here
-            self.stall.pop(m, None)
-            pose = dict(self.goal)
-            pose[m] = max(self.floor[m], min(self.ceiling[m], here))
-            pose[m] = max(self.limits[m][0], min(self.limits[m][1], pose[m]))
+            self._set("STOPPED", f"ID {m:03} travel conflict")
+            self.note = f"STOPPED | {self.reason}. Check load and travel before restarting."
+            self.stall.clear()
+            pose = {j: max(self.limits[j][0], min(self.limits[j][1], v))
+                    for j, v in self.present.items()}
             self.bus.send_pose(pose)
             self.goal = pose
-            self.resent[m] = now
+            verify = getattr(self.bus, "verify_hold", None)
+            if verify is not None:
+                verify(pose)
+            return
+        if gap < 0:
+            self.floor[m] = max(self.floor[m], here + STALL_BACKOFF)
+        else:
+            self.ceiling[m] = min(self.ceiling[m], here - STALL_BACKOFF)
+        self.blocked[m] = here
+        self.stall.pop(m, None)
+        pose = dict(self.goal)
+        pose[m] = max(self.floor[m], min(self.ceiling[m], here))
+        pose[m] = max(self.limits[m][0], min(self.limits[m][1], pose[m]))
+        self.bus.send_pose(pose)
+        self.goal = pose
+        self.resent[m] = now
 
     def _join(self, n, sample, now):
         """Zero for a joint joining late, once its readings have been steady, else None."""
@@ -717,6 +782,14 @@ class MirrorControl:
                 operator_distance(frame))
 
     def frame(self, frame, key, captured, now):
+        self.telemetry = self.stall_check_t = None
+        self.tracking = "HOLD"
+        if self.fault is not None:
+            self.tracking = "STOPPED"
+            self.source = {}
+            self.depth_status = self.shadow_elbow = self.recovered = None
+            self._record(captured, {}, {}, None, None, {}, {}, None)
+            return
         # Keys first: a repeated camera frame must never swallow S or G.
         if key in (ord("s"), ord("S")) and self.state != "STOPPED":
             self._set("STOPPED", "operator pressed S")
@@ -760,12 +833,17 @@ class MirrorControl:
         self.view_issue = None if fresh else "Camera frame delayed"
         self.depth_status = self.shadow_elbow = self.recovered = None
         reach = mapped_overlap = extension = None
-        if fresh and (self.depth_guard or self.audit_overlap):
+        checked_depth = None
+        if fresh and (self.depth_guard or self.audit_overlap or self.elbow_consensus):
             arm = frame.get("human_arm") or {}
             points = arm.get("points") or {}
             visible = (skeleton or {}).get("elbow") is not None
             in_view = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
             self.depth_status = self.quality.inspect(points, visible and in_view)
+            if (self.elbow_consensus and self.state == "LIVE" and visible and in_view
+                    and self.depth_status == "ok" and self.view_verdicts.get("elbow") == "ok"
+                    and captured - self.joint_good.get("elbow", float("-inf")) <= 0.2):
+                checked_depth = depth_angles({"human_arm": {"points": points}}).get("elbow")
             if (self.audit_overlap and in_view and not visible and self.depth_status in ("ok", "length")
                     and overlapped(points) == {"elbow", "wrist"} and "elbow" in depth):
                 # Keep overlap evidence separate from measured tracking and fusion.
@@ -781,7 +859,7 @@ class MirrorControl:
                     if (self.depth_status == "ok" and abs(mapped - camera) <= 15
                             and abs(camera - depth["elbow"]) <= 12):
                         self.shadow_elbow = round((mapped + camera) / 2, 2)
-        raw, self.source = self.fusion(skeleton, depth)
+        raw, self.source = self.fusion(skeleton, depth, checked_depth=checked_depth)
         # Keep skeleton.base in the camera frame for offline comparison. Correct
         # before collecting the neutral window, using the same frame as arm_heading.
         self.torso = None
@@ -810,6 +888,10 @@ class MirrorControl:
             points = (frame.get("human_arm") or {}).get("points") or {}
             if overlapped(points).intersection(self.used):
                 self.view_issue = "Separate shoulder, elbow and wrist in view"
+            elif (points.get("Right_Elbow") or {}).get("image_issue") == "low_presence":
+                self.view_issue = "Elbow uncertain. Move it away from your torso"
+            elif (points.get("Right_Elbow") or {}).get("image_issue") == "low_visibility":
+                self.view_issue = "Bring your right elbow into view"
             elif "base" in self.used and raw.get("base") is None and self.torso_compensation and self.torso is None and skeleton.get("base") is not None:
                 self.view_issue = "Keep shoulders and hips facing the camera"
             elif "base" in self.used and raw.get("base") is None and raw.get("shoulder") is not None:
@@ -904,7 +986,18 @@ class MirrorControl:
                 self.steady = []
         elif self.state == "LIVE" and self.clock() - self.last_send >= INTERVAL:
             self.present = self._positions()
-            self._check_stall(self.clock())
+            self.stall_check_t = self.clock()
+            try:
+                self._check_stall(self.stall_check_t)
+            finally:
+                # Preserve the triggering sample even if the hold write or
+                # readback fails. Let bus errors propagate to the exit handler.
+                if self.fault is not None:
+                    self.tracking = "STOPPED"
+                    self._status(raw, False, captured)
+                    self._record(captured, raw, verdicts, None, None, skeleton, depth, distance)
+            if self.fault is not None:
+                return
             lag = max(abs(self.present[m] - self.goal[m]) for m in self.goal)
             if lag > LAG_COUNTS + 2 * self.max_step:  # goals may lead the motor by 2 steps
                 from xm430_arm_demo import DemoError
@@ -939,6 +1032,7 @@ class MirrorControl:
                 # Never let the motor-lead clamp pull a normal tracking command
                 # below the configured floor. A stop holds the measured pose.
                 if self.configured_floor is not None and step[2] < self.configured_floor:
+                    self.tracking = "STOPPED"
                     self._set("STOPPED", "shoulder below configured floor")
                     self._hold_here()
                     self._status(raw, False, captured)
@@ -959,6 +1053,10 @@ class MirrorControl:
                         self.catching_up.discard(n)
                 self.resync = bool(self.catching_up)
             self.last_send = self.clock()
+        if self.state != "LIVE":
+            self.tracking = self.state
+        elif tracked and self.clock() - captured <= MAX_GAP and fresh_joints.intersection(self.used):
+            self.tracking = "LIVE" if all(n in fresh_joints for n in self.used) else "PARTIAL"
         self._status(raw, tracked, captured)
         self._record(captured, raw, verdicts, target, sent, skeleton, depth, distance)
 
@@ -975,7 +1073,7 @@ class MirrorControl:
             blocked = "".join(f" ID{m:03} blocked" for m in sorted(self.blocked))
             if self.recover_elbow and self.recovered is not None:
                 src = f"elbow estimate {self.recovered:.0f}"
-            self.status = f"LIVE {' '.join(parts)} deg [{src}]{hold}{blocked} | S stop, Q exit"
+            self.status = f"{self.tracking} {' '.join(parts)} deg [{src}]{hold}{blocked} | S stop, Q exit"
         elif self.state == "WAIT":
             if captured < self.not_before:
                 self.status = f"WAIT | starting in {self.not_before - captured:.0f} s: walk into place"

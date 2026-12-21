@@ -2,7 +2,7 @@
 
 The vision loop (main.py with --hand-targets) adds frame["targets"] from UnifiedController:
   fingers.targets_0_180  five values, 180 = open, 0 = fist (after O and F calibration)
-  wrist.twist_rad        palm twist about the forearm axis since W was pressed
+  wrist.twist_rad        palm rotation relative to the camera about the forearm axis
 
 Serial line to the Arduino: "thumb,index,middle,ring,pinky,wrist\n", each 0..180.
 The firmware maps fingers to 30..140 and passes the wrist value through as the servo angle;
@@ -14,11 +14,13 @@ Without fresh targets nothing is sent and the hand holds where it is.
 
 import json
 import math
+from collections import deque
 from pathlib import Path
 
 INTERVAL = 0.05          # seconds between packets (20 Hz)
 FINGER_STEP = 8          # max change per packet: 160 units/s
 WRIST_STEP = 6           # max change per packet: 120 units/s
+MAX_STEP_SECONDS = .10   # never spend more than two ticks of motion on one packet
 WRIST_FILE = Path(__file__).resolve().parent / "calibration" / "hand_wrist.json"
 DEFAULT_WRIST = dict(palm=45, back=135, neutral=90)  # safe until measured
 
@@ -46,7 +48,8 @@ def _slew(last, target, step):
 
 
 class HandLink:
-    def __init__(self, port, wrist=True, wrist_sign=1, wrist_gain=1.0, log=None, wrist_cal=None):
+    def __init__(self, port, wrist=True, wrist_sign=1, wrist_gain=1.0, log=None, wrist_cal=None,
+                 timed_slew=False):
         if wrist_sign not in (1, -1):
             raise ValueError("wrist sign must be 1 or -1")
         if not (math.isfinite(wrist_gain) and 0 < wrist_gain <= 3):
@@ -62,7 +65,11 @@ class HandLink:
         # The firmware leaves the wrist unpowered until the first six-value line, then slews it
         # there itself; the first value is the measured neutral, inside the stops.
         self.wrist_value = self.wrist_neutral
+        self.wrist_samples = deque(maxlen=3)
         self.last_send = None
+        self.timed_slew = timed_slew
+        self.last_digits = self.last_wrist = None
+        self.finger_directions = [0] * 5
         self.last_stamp = None
         self.sent = 0
         self.old_firmware = False
@@ -92,6 +99,30 @@ class HandLink:
         start, end = self.wrist_ends
         return _clamp(round(start + (end - start) * frac), self.wrist_lo, self.wrist_hi)
 
+    def _step(self, base, previous, now):
+        if not self.timed_slew or previous is None or now - previous > .25:
+            return base
+        elapsed = min(MAX_STEP_SECONDS, now - previous)
+        return max(base, int(base * elapsed / INTERVAL + 1e-9))
+
+    def _move_digits(self, digits, now):
+        step = self._step(FINGER_STEP, self.last_digits, now)
+        if self.last_digits is None or now - self.last_digits > .25:
+            self.finger_directions = [0] * 5
+        for i, value in enumerate(digits):
+            last = self.fingers[i]
+            target = _clamp(round(value))
+            delta = target - last
+            # A reversal on the very next sample is often a landmark glitch.
+            # Wait one sample on this finger alone. A sustained change can
+            # proceed on the next packet, without banking the missed motion.
+            if self.timed_slew and delta * self.finger_directions[i] < 0:
+                self.finger_directions[i] = 0
+                continue
+            self.finger_directions[i] = (delta > 0) - (delta < 0)
+            self.fingers[i] = _slew(last, target, step)
+        self.last_digits = now
+
     def update(self, frame, now, paused=False):
         """Send one packet when targets are fresh. Returns the packet sent, or None."""
         self._read_echo()
@@ -103,8 +134,16 @@ class HandLink:
               and all(isinstance(v, (int, float)) and math.isfinite(v) for v in digits))
         wrist_target = self._wrist_target(wrist) if self.wrist else None
         stamp = targets.get("timestamp_ms")
-        fresh = stamp is not None and stamp != self.last_stamp
-        self.last_stamp = stamp
+        fresh = (isinstance(stamp, (int, float)) and math.isfinite(stamp)
+                 and (self.last_stamp is None or stamp > self.last_stamp))
+        if fresh:
+            self.last_stamp = stamp
+        if paused or not ok or not fresh:
+            self.last_digits = None
+        if (paused or wrist_target is None or not fresh or
+                (self.last_send is not None and now - self.last_send > 0.25)):
+            self.wrist_samples.clear()
+            self.last_wrist = None
 
         if paused:
             self.status = "HAND HOLD | arm not LIVE"
@@ -121,11 +160,17 @@ class HandLink:
 
         # Fingers and wrist move independently: whichever has no fresh target holds.
         if ok:
-            self.fingers = [_slew(last, _clamp(round(t)), FINGER_STEP) for last, t in zip(self.fingers, digits)]
+            self._move_digits(digits, now)
         values = list(self.fingers)
         if self.wrist:
             if wrist_target is not None:
-                self.wrist_value = _slew(self.wrist_value, wrist_target, WRIST_STEP)
+                # Filter in actuator coordinates, after handling the angle wrap.
+                self.wrist_samples.append(wrist_target)
+                if len(self.wrist_samples) == 3:
+                    wrist_target = sorted(self.wrist_samples)[1]
+                step = self._step(WRIST_STEP, self.last_wrist, now)
+                self.wrist_value = _slew(self.wrist_value, wrist_target, step)
+                self.last_wrist = now
             values.append(self.wrist_value)
         elif not ok:
             return None
@@ -135,7 +180,7 @@ class HandLink:
         self.last_send = now
         self.sent += 1
         if self.log is not None:
-            self.log(dict(kind="hand", t=round(now, 3), values=values, fingers_valid=ok,
+            self.log(dict(kind="hand", t=round(now, 3), timestamp_ms=stamp, values=values, fingers_valid=ok,
                           wrist_valid=wrist_target is not None, wrist_reason=wrist.get("reason")))
         finger_text = ",".join(map(str, self.fingers)) if ok else "fingers hold (" + (
             targets.get("message") or fingers.get("reason", "?")) + ")"
@@ -166,5 +211,6 @@ class MirrorWithHand:
 
     def frame(self, frame, key, captured, now):
         self._arm.frame(frame, key, captured, now)
-        # The hand moves only while the arm itself is LIVE (not during WAIT, R or S).
-        self.hand.update(frame, now, paused=self._arm.state != "LIVE")
+        # LIVE includes a grace period during total loss. Require a fresh arm observation.
+        tracking = getattr(self._arm, "tracking", self._arm.state)
+        self.hand.update(frame, now, paused=self._arm.state != "LIVE" or tracking not in ("LIVE", "PARTIAL"))

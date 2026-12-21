@@ -228,6 +228,8 @@ def arguments():
     mirror.add_argument("--torso-compensation", type=float, default=0.0,
                         help="Fraction of torso yaw removed from ID 001 (0 camera, 1 torso)")
     mirror.add_argument("--depth-guard", action="store_true", help="Screen elbow depth using recent arm lengths")
+    mirror.add_argument("--elbow-consensus", action="store_true",
+                        help="Experimental: retain consistent D455 depth when the Pose calibration exaggerates a bend")
     mirror.add_argument("--recover-elbow", action="store_true",
                         help="Experimental short elbow overlap recovery, relative IDs 002 and 003 only")
     mirror.add_argument("--log-depth-patches", action="store_true", help="Log right shoulder, elbow and wrist Z16 neighborhoods for offline replay")
@@ -248,6 +250,8 @@ def arguments():
                              "crop around the wrist (for comparison)")
     mirror.add_argument("--no-wrist", action="store_true",
                         help="With --hand-port: fingers only, the hand's wrist servo stays put")
+    mirror.add_argument("--timed-hand", action="store_true",
+                        help="Experimental: use elapsed time for hand slew, up to two nominal steps per packet")
     mirror.add_argument("--wrist-sign", type=int, choices=(1, -1), default=1,
                         help="-1 swaps which wrist stop the robot uses for 'palm to camera'")
     mirror.add_argument("--wrist-gain", type=float, default=1.0,
@@ -293,6 +297,8 @@ def arguments():
             parser.error("run needs --hand-port and/or --arm-port with --calibration")
         if args.arm_port and args.hand_port and Path(args.arm_port).resolve() == Path(args.hand_port).resolve():
             parser.error("Use different serial devices for the arm and hand")
+    if args.command == "mirror" and args.timed_hand and not args.hand_port:
+        parser.error("--timed-hand requires --hand-port (use mirror-hand)")
     if args.command == "mirror" and args.hand_port:
         if Path(args.arm_port).resolve() == Path(args.hand_port).resolve():
             parser.error("Use different serial devices for the arm and hand")
@@ -427,7 +433,10 @@ def run_mirror(bus, limits, args, stack):
     hand_port = None
     if args.hand_port:
         import serial
+        from hand_link import HandLink, MirrorWithHand, load_wrist
 
+        wrist_cal, measured = load_wrist()
+        wrist_on = not args.no_wrist and measured
         hand_port = stack.enter_context(serial.Serial(args.hand_port, 115200, timeout=0,
                                                       write_timeout=.15, exclusive=True))
         time.sleep(2)  # Opening the port resets the Uno: fingers open, wrist centred.
@@ -457,6 +466,8 @@ def run_mirror(bus, limits, args, stack):
     if floor is not None and not limits[2][0] <= floor <= min(pose[2], limits[2][1]):
         raise DemoError("Shoulder floor outside limits or above current position. Mirror cancelled.")
     goal = bus.enable(pose, limits, tolerance=25)
+    if args.shoulder_board and 2 in args.joints and goal[2] < args.shoulder_board:
+        raise DemoError("Locked shoulder below board line. Mirror cancelled.")
     if floor is not None and goal[2] < floor:
         raise DemoError("Locked shoulder below configured floor. Mirror cancelled.")
     # Profile velocity unit is 0.229 rpm (1.374 deg/s), rounded down so the hardware cap
@@ -476,12 +487,13 @@ def run_mirror(bus, limits, args, stack):
                                    gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
                                    robot_zero=robot_zero, shoulder_down_deg=args.shoulder_down_deg,
                                    shoulder_board=args.shoulder_board or None,
+                                   elbow_consensus=args.elbow_consensus,
                                    torso_compensation=args.torso_compensation,
                                    depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
                                    start_goal=goal, limits=limits,
                                    hand=None if not args.hand_port else dict(
-                                       port=args.hand_port, wrist=not args.no_wrist,
+                                       port=args.hand_port, wrist=wrist_on, wrist_cal=wrist_cal, timed_slew=args.timed_hand,
                                        wrist_sign=args.wrist_sign, wrist_gain=args.wrist_gain,
                                        hand_roi=not args.no_hand_roi))) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
@@ -502,6 +514,7 @@ def run_mirror(bus, limits, args, stack):
                          start_delay=5.0, robot_zero=robot_zero,
                          shoulder_down_deg=args.shoulder_down_deg or None,
                          shoulder_board=args.shoulder_board or None,
+                         elbow_consensus=args.elbow_consensus,
                          torso_compensation=args.torso_compensation,
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)
@@ -512,17 +525,14 @@ def run_mirror(bus, limits, args, stack):
         vision += ["--hand-targets"] + ([] if args.no_hand_roi else ["--hand-roi"])
     controller = live
     if hand_port is not None:
-        from hand_link import HandLink, MirrorWithHand, load_wrist
         # Own file: the arm log's tools expect one arm row per line.
         hand_log = stack.enter_context((out_dir / f"hand-{stamp}.jsonl").open("x", encoding="utf-8"))
-        wrist_cal, measured = load_wrist()
-        wrist_on = not args.no_wrist and measured
         if not args.no_wrist and not measured:
             print("Hand wrist stays OFF: no calibration/hand_wrist.json yet. Measure the stops with "
                   "./demo.sh wrist-limits; fingers still follow.")
         elif wrist_on:
-            print(f"Hand wrist stops {wrist_cal}; it first turns slowly to neutral {wrist_cal['neutral']}.")
-        hand = HandLink(hand_port, wrist=wrist_on, wrist_sign=args.wrist_sign,
+            print(f"Hand wrist stops {wrist_cal}; initial command starts near neutral {wrist_cal['neutral']}.")
+        hand = HandLink(hand_port, wrist=wrist_on, wrist_sign=args.wrist_sign, timed_slew=args.timed_hand,
                         wrist_gain=args.wrist_gain, wrist_cal=wrist_cal, log=lambda entry: hand_log.write(json.dumps(entry) + "\n"))
         controller = MirrorWithHand(live, hand)
     if args.log_depth_patches:

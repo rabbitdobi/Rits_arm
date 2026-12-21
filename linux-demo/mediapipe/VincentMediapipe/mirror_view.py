@@ -64,6 +64,8 @@ def joint_state(live, m):
 
 def guidance(live, states):
     if live.state == "STOPPED":
+        if live.fault:
+            return "STOPPED", RED, live.reason, "Check load and travel. Q to exit and re-lock"
         return (
             "STOPPED",
             RED,
@@ -249,8 +251,8 @@ def render_mirror(
     # Stable keyboard hints across states
     for x, key, txt in [
         (24, "S", "Stop"),
-        (181, "G", "Resume"),
-        (345, "R", "New operator"),
+        (181, "G", "Locked" if live.fault else "Resume"),
+        (345, "R", "Locked" if live.fault else "New operator"),
         (560, "V", "Raw / filtered"),
         (780, "D", "Camera / depth / pose"),
         (1044, "Q", "Exit"),

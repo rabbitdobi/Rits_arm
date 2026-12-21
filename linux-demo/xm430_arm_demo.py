@@ -19,7 +19,10 @@ HARDWARE_ERROR = 70
 PROFILE_ACCELERATION = 108
 PROFILE_VELOCITY = 112
 GOAL_POSITION = 116
+PRESENT_CURRENT = 126
 PRESENT_POSITION = 132
+PRESENT_VOLTAGE = 144
+PRESENT_TEMPERATURE = 146
 
 MAX_DEMO_TRAVEL = 114  # Encoder counts, approximately 10 degrees per axis.
 START_TOLERANCE = 6
@@ -83,8 +86,11 @@ class ArmBus:
         positions() costs eight serial round trips; on Linux each can wait for the USB
         adapter's latency timer (16 ms by default), which capped live control at ~6 fps.
         """
+        self.telemetry = None
+        # XM430-W350 RAM, one contiguous group read including the position.
+        length = PRESENT_TEMPERATURE + 1 - PRESENT_CURRENT
         if not hasattr(self, "_sync_read"):
-            self._sync_read = self.sdk.GroupSyncRead(self.port, self.packet, PRESENT_POSITION, 4)
+            self._sync_read = self.sdk.GroupSyncRead(self.port, self.packet, PRESENT_CURRENT, length)
             for motor in JOINTS:
                 if not self._sync_read.addParam(motor):
                     raise DemoError(f"Could not add ID {motor:03} to the position sync read")
@@ -96,12 +102,20 @@ class ArmBus:
                     raise DemoError(f"ID {motor:03} reports a hardware error")
             self._last_error_check = now
         self.check(None, "sync read positions", self._sync_read.txRxPacket(), 0)
-        readings = {}
+        readings, telemetry = {}, {}
         for motor in JOINTS:
-            if not self._sync_read.isAvailable(motor, PRESENT_POSITION, 4):
-                raise DemoError(f"ID {motor:03}: no position in sync read")
+            if not self._sync_read.isAvailable(motor, PRESENT_CURRENT, length):
+                raise DemoError(f"ID {motor:03}: incomplete sync read")
+            current = self._sync_read.getData(motor, PRESENT_CURRENT, 2)
+            if current >= 1 << 15:
+                current -= 1 << 16
+            telemetry[motor] = dict(
+                current_ma=round(current * 2.69, 2),
+                voltage_v=self._sync_read.getData(motor, PRESENT_VOLTAGE, 2) / 10,
+                temperature_c=self._sync_read.getData(motor, PRESENT_TEMPERATURE, 1))
             value = self._sync_read.getData(motor, PRESENT_POSITION, 4)
             readings[motor] = value - (1 << 32) if value >= 1 << 31 else value
+        self.telemetry = telemetry
         return readings
 
     def reboot_all(self):
@@ -186,6 +200,13 @@ class ArmBus:
             if not writer.addParam(motor, list((int(value) & 0xFFFFFFFF).to_bytes(4, "little"))):
                 raise DemoError(f"Could not queue position for ID {motor:03}")
         self.check(None, "send positions", writer.txPacket(), 0)
+
+    def verify_hold(self, pose):
+        """Check goal registers after an unacknowledged stop, not physical settling."""
+        for motor, goal in pose.items():
+            if self.read(motor, GOAL_POSITION, 4) != goal:
+                # Do not chase an old position if this motor was still moving.
+                raise DemoError(f"ID {motor:03}: hold goal unconfirmed, check the arm immediately")
 
     def release(self):
         errors = []

@@ -51,12 +51,27 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("STOPPED", self.render())
         self.assertEqual(self.render().count("Stopped"), 4)
 
+    def test_travel_conflict_does_not_advertise_resume(self):
+        self.r.c.fault = {"motor": 2}
+        self.r.c._set("STOPPED", "ID 002 travel conflict")
+        text = self.render()
+        self.assertIn("ID 002 travel conflict", text)
+        self.assertNotIn("Resume", text)
+        self.assertNotIn("New operator", text)
+
     def test_partial_and_loss(self):
         self.r.run([self.frame] * 18 + [hide_wrist(self.frame)])
         self.assertIn("PARTIAL", self.render())
         self.assertEqual(self.render().count("Hold"), 2)
         self.r.run([{}])
         self.assertIn("HOLD", self.render())
+
+    def test_weak_elbow_guidance(self):
+        self.r.run([self.frame] * 18)
+        self.frame["human_arm"]["points"]["Right_Elbow"].update(
+            visible=False, valid=False, image_issue="low_presence")
+        self.r.run([self.frame])
+        self.assertIn("Elbow uncertain. Move it away from your torso", self.render())
 
     def test_sources_and_limits(self):
         self.r.run([self.frame] * 18)

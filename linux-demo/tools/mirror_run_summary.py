@@ -12,6 +12,7 @@ import gzip
 import json
 import statistics
 import sys
+from collections import Counter
 
 C = 4096 / 360
 NAMES = ("base", "shoulder", "elbow", "wrist")
@@ -35,6 +36,18 @@ def summary(path):
     print(f"== {path}")
     print(f"   {rows[-1]['t'] - rows[0]['t']:.0f} s, LIVE {len(live)}/{len(rows)} frames, "
           f"range {st['range_deg']}, speed {st['speed_deg']}, start {st['start_goal']}")
+    if "tracking" in rows[0]:
+        print("   tracking", dict(Counter(r["tracking"] for r in rows)))
+    print(f"   frames with a new arm target: {sum(r.get('target') is not None for r in rows)}/{len(rows)}")
+    fault = next((r for r in rows if r.get("fault")), None)
+    if fault:
+        print(f"   STOPPED at {fault['t'] - rows[0]['t']:.2f}s: {fault['fault']}")
+    shoulder = [r["telemetry"]["2"] for r in rows if (r.get("telemetry") or {}).get("2")]
+    if shoulder:
+        print(f"   ID 002 ({len(shoulder)} samples): peak |current| "
+              f"{max(abs(x['current_ma']) for x in shoulder):.1f} mA, "
+              f"min voltage {min(x['voltage_v'] for x in shoulder):.1f} V, "
+              f"max temperature {max(x['temperature_c'] for x in shoulder)} C")
     if not live:
         return
     start = {k: int(v) for k, v in st["start_goal"].items()}

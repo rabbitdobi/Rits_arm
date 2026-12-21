@@ -216,6 +216,8 @@ def run(args, live=None):
         if args.arm_tracking:
             from human_arm import HumanArmTracker, select_pose, HUMAN_ARM_FIELDS, write_human_arm_csv, hand_wrists_from_result
             from human_arm_view import draw_human_arm_overlay, draw_human_arm_depth
+            from elbow_presence import PresenceAudit
+            presence_audit = PresenceAudit()
             pose_options = mp.tasks.vision.PoseLandmarkerOptions(
                 base_options=mp.tasks.BaseOptions(model_asset_path=str(args.pose_model)),
                 running_mode=mp.tasks.vision.RunningMode.VIDEO, num_poses=2,
@@ -343,6 +345,10 @@ def run(args, live=None):
                 if retarget is not None:
                     frame["human_arm"]["robot_arm_preview"] = retarget.update(frame["human_arm"])
                 logged_arm = frame["human_arm"]
+                # Measure weak image predictions separately. Never substitute the
+                # sample or the audit estimate for an accepted controller input.
+                if args.realsense:
+                    logged_arm = presence_audit.log_frame(logged_arm, *depth_args)
                 if args.log_depth_patches:
                     from depth_patch import encode
                     logged_arm = dict(logged_arm, right_depth_patch=encode(cap.raw, cap.scale, logged_arm["points"]))
