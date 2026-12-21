@@ -53,6 +53,9 @@ def parse_args(argv=None):
                         help="Find the right hand in a zoomed crop around the pose's right wrist "
                              "(scans the full frame when lost); needs --arm-tracking")
     parser.add_argument("--teleop-config", type=Path, help="Unverified simulation model JSON")
+    parser.add_argument("--record-depth", action="store_true",
+                        help="Save every aligned D455 depth image (halved to 320x240) in "
+                             "<csv stem>.depthrec-NNN.npz chunks, written in the background")
     parser.add_argument("--log-depth-patches", action="store_true", help="Include right-arm depth patches in human-arm JSONL")
     parser.add_argument("--right-arm-only", action="store_true", help="Keep right arm and torso references only")
     parser.add_argument("--arm-tracking", action="store_true", help="Track human shoulders, elbows and wrists; sensor XYZ requires D455")
@@ -79,6 +82,8 @@ def parse_args(argv=None):
         parser.error("--hand-roi needs --arm-tracking and the hand model")
     if args.hand_targets and args.no_hands:
         parser.error("--hand-targets needs the hand model: drop --no-hands")
+    if args.record_depth and not args.realsense:
+        parser.error("--record-depth requires --realsense")
     if args.log_depth_patches and not (args.realsense and args.arm_tracking):
         parser.error("--log-depth-patches requires --realsense and --arm-tracking")
     return args
@@ -107,6 +112,48 @@ def world_points(landmarks, right_only=False):
     return points
 
 
+class Laps:
+    """Milliseconds spent in each stage of one loop iteration (stages may repeat: summed)."""
+
+    def __init__(self):
+        self.start = self.mark = time.perf_counter()
+        self.stages = {}
+
+    def lap(self, name):
+        now = time.perf_counter()
+        self.stages[name] = self.stages.get(name, 0.0) + (now - self.mark) * 1000
+        self.mark = now
+
+    def record(self, timestamp_ms, frame_index, camera=None):
+        total = (time.perf_counter() - self.start) * 1000
+        out = dict(timestamp_ms=timestamp_ms, frame=frame_index, loop_ms=round(total, 2),
+                   stages={k: round(v, 2) for k, v in self.stages.items()})
+        if camera:
+            out["camera"] = {k: round(v, 2) for k, v in camera.items()}
+        return out
+
+
+class TimingStats:
+    def __init__(self):
+        self.values = {}
+
+    def add(self, record):
+        for k, v in dict(record["stages"], loop=record["loop_ms"], **{
+                f"camera.{k}": v for k, v in (record.get("camera") or {}).items()}).items():
+            self.values.setdefault(k, []).append(v)
+
+    def summary(self):
+        if not self.values.get("loop"):
+            return "Timing: no frames"
+        def q(v, f):
+            v = sorted(v)
+            return v[int(f * (len(v) - 1))]
+        loop = self.values["loop"]
+        parts = [f"{k} {q(v, .5):.0f}/{q(v, .9):.0f}" for k, v in self.values.items() if k != "loop"]
+        return (f"Timing (median/p90 ms per frame, {len(loop)} frames): loop {q(loop, .5):.0f}/{q(loop, .9):.0f} "
+                f"(~{1000 / max(q(loop, .5), 1e-6):.1f} Hz) | " + ", ".join(parts))
+
+
 def run(args, live=None):
     video_output = None
     if args.record is not None:
@@ -131,10 +178,11 @@ def run(args, live=None):
     depth_path = output.with_suffix(".depth.csv") if args.realsense else None
     depth_metadata_path = output.with_suffix(".depth.json") if args.realsense else None
     samples_path = output.with_suffix(".depth-samples") if args.depth_samples_every else None
-    paths = [p for p in (output, control_path, depth_path, depth_metadata_path, video_output, samples_path, target_path, target_config_path, human_path, human_csv_path) if p is not None]
+    timing_path = output.with_suffix(".timing.jsonl")
+    paths = [p for p in (output, control_path, depth_path, depth_metadata_path, video_output, samples_path, target_path, target_config_path, human_path, human_csv_path, timing_path) if p is not None]
     if len({p.resolve() for p in paths}) != len(paths):
         raise SystemExit("Recording output paths must be distinct")
-    for path in (depth_path, depth_metadata_path, samples_path, target_path, target_config_path, human_path, human_csv_path):
+    for path in (depth_path, depth_metadata_path, samples_path, target_path, target_config_path, human_path, human_csv_path, timing_path):
         if path is not None and path.exists():
             raise SystemExit(f"Recording already exists: {path}. Choose a new --csv path.")
     if not args.model.is_file():
@@ -267,6 +315,15 @@ def run(args, live=None):
                 created_paths.append(depth_metadata_path)
                 json.dump(cap.metadata, metadata_file, indent=2, allow_nan=False)
             print(f"D455 metric data: {depth_path.resolve()}", file=sys.stderr)
+        timing_log = stack.enter_context(timing_path.open("x", encoding="utf-8"))
+        created_paths.append(timing_path)
+        timing = TimingStats()
+        depth_recorder = None
+        if args.record_depth:
+            from depth_recorder import DepthRecorder
+            depth_recorder = DepthRecorder(output, cap.scale, created_paths=created_paths)
+            stack.callback(depth_recorder.close)  # never blocks; the writer finishes after the arm's shutdown
+            print(f"Depth images: {output.with_suffix('')}.depthrec-NNN.npz (background, 320x240)", file=sys.stderr)
         if samples_path is not None:
             samples_path.mkdir(exist_ok=False)
             created_paths.append(samples_path)
@@ -293,8 +350,10 @@ def run(args, live=None):
             from mirror_view import render_mirror
 
         while True:
+            laps = Laps()
             success, image = cap.read()
             now = time.perf_counter()
+            laps.lap("read")
             if not success:
                 if args.video is None or frame_index == 0:
                     raise SystemExit("Could not read a frame from video/camera.")
@@ -307,18 +366,22 @@ def run(args, live=None):
             last_timestamp = timestamp_ms
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB,
                                 data=cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+            laps.lap("convert")
             pose_result = None
             if hand_finder is not None:
                 # Pose first: its right wrist tells the hand model where to zoom in.
                 pose_result = pose_detector.detect_for_video(mp_image, timestamp_ms)
                 pose_index = select_pose(pose_result)
+                laps.lap("pose")
                 result = hand_finder.find(image, None if pose_index is None
                                           else pose_result.pose_landmarks[pose_index], timestamp_ms, mp_image)
+                laps.lap("hand")
             elif args.no_hands:  # mirror mode: the pose model alone, roughly twice the frame rate
                 from types import SimpleNamespace
                 result = SimpleNamespace(hand_landmarks=[], handedness=[], hand_world_landmarks=[])
             else:
                 result = detector.detect_for_video(mp_image, timestamp_ms)
+                laps.lap("hand")
             index = select_right_hand(result, prefer_largest=args.realsense)
             landmarks = None if index is None else result.hand_landmarks[index]
             score = None if index is None else max(
@@ -329,9 +392,11 @@ def run(args, live=None):
                 frame["depth"] = cap.measure(landmarks)
                 write_depth_csv(depth_writer, frame["depth"], timestamp_ms, frame["tracked"], score)
             if pose_detector is not None:
+                laps.lap("hand_depth")
                 if pose_result is None:
                     pose_result = pose_detector.detect_for_video(mp_image, timestamp_ms)
                     pose_index = select_pose(pose_result)
+                    laps.lap("pose")
                 body_landmarks = None if pose_index is None else pose_result.pose_landmarks[pose_index]
                 depth_args = ((cap.raw, cap.scale,
                                lambda pixel, z: cap.rs.rs2_deproject_pixel_to_point(cap.intrinsics, pixel, z))
@@ -354,6 +419,7 @@ def run(args, live=None):
                     logged_arm = dict(logged_arm, right_depth_patch=encode(cap.raw, cap.scale, logged_arm["points"]))
                 human_log.write(json.dumps(logged_arm, allow_nan=False, separators=(",", ":")) + "\n")
                 write_human_arm_csv(human_writer, frame["human_arm"])
+                laps.lap("arm")
             if controller is not None:
                 world = None if index is None else result.hand_world_landmarks[index]
                 height, width = image.shape[:2]
@@ -375,7 +441,10 @@ def run(args, live=None):
                     auto_apply(auto_hand, unified, frame["targets"], world,
                                (frame.get("human_arm") or {}).get("world_points"), timestamp_ms)
                 target_log.write(json.dumps(frame["targets"], allow_nan=False, separators=(",", ":")) + "\n")
+            laps.lap("targets")
             write_csv_frame(writer, frame)
+            if depth_recorder is not None:
+                depth_recorder.add(cap.raw, timestamp_ms, frame_index)
             if samples_path is not None and frame_index % args.depth_samples_every == 0:
                 save_depth_sample(samples_path, frame_index, cap.raw, image, cap.scale,
                                   landmarks, frame, created_paths, native_raw=cap.native_raw)
@@ -388,11 +457,13 @@ def run(args, live=None):
                     human_csv.flush()
                 if target_log is not None:
                     target_log.flush()
+                timing_log.flush()
                 if control_log is not None:
                     control_log.flush()
                 if depth_log is not None:
                     depth_log.flush()
                 last_flush = now
+            laps.lap("logs")
             frame_index += 1
             loop_dt = time.perf_counter() - previous_loop
             fps = 0.9 * fps + 0.1 / max(loop_dt, 1e-6) if fps else 1 / max(loop_dt, 1e-6)
@@ -461,12 +532,14 @@ def run(args, live=None):
                         stack.callback(recorder.close)
                         print(f"Video recording: {video_output.resolve()}", file=sys.stderr)
                     recorder.write(display, elapsed_ms)
+                laps.lap("render")
             if not args.headless:
                 window_title = "Human Arm - Shoulder Elbow Wrist" if args.arm_tracking else "uHand UNO - Right Hand Motion"
                 if dashboard:
                     window_title = "RITS | Arm Mirror"
                 cv2.imshow(window_title, display)
                 key = cv2.waitKey(1) & 0xFF
+                laps.lap("show")
                 if key in (ord("q"), 27):
                     stop_reason = "user_exit"
                     break
@@ -475,6 +548,7 @@ def run(args, live=None):
                         stop_reason = "window_closed"
                         break
                     live.frame(frame, key, now, time.perf_counter())
+                    laps.lap("control")
                 if dashboard and args.realsense and key in (ord("d"), ord("D")):
                     mirror_view_index = (mirror_view_index + 1) % 3
                 if args.arm_tracking and key in (ord("v"), ord("V")):
@@ -497,6 +571,10 @@ def run(args, live=None):
                         controller.request_calibration()
                     elif key in (ord("r"), ord("R")):
                         controller.reset()
+            record = laps.record(timestamp_ms, frame_index - 1,
+                                 getattr(cap, "read_ms", None) if args.realsense else None)
+            timing.add(record)
+            timing_log.write(json.dumps(record, allow_nan=False, separators=(",", ":")) + "\n")
             if args.max_frames is not None and frame_index >= args.max_frames:
                 stop_reason = "frame_limit"
                 break
@@ -513,6 +591,12 @@ def run(args, live=None):
                       f"({100*quality['depth_complete_frames']/total:.1f}%), "
                       f"geometry valid {quality['geometry_valid_frames']}/{total}. "
                       "Availability is not accuracy.", file=sys.stderr)
+        print(timing.summary(), file=sys.stderr)
+        if depth_recorder is not None:
+            depth_recorder.close()
+            print(f"Depth images: writing the last {depth_recorder.queue.qsize()} queued frames in the "
+                  "background (wait for the 'Depth images: N frames' line before ./demo.sh upload)",
+                  file=sys.stderr)
         print(f"Stop reason: {stop_reason} (normal recording end).", file=sys.stderr)
         print(f"Saved {frame_index} frames to {output.resolve()}", file=sys.stderr)
 

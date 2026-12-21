@@ -329,6 +329,70 @@ def fuse(world, depth):
     return Fusion()(world, depth)
 
 
+# Switching between the depth-based and the skeleton-only estimate used to jump the angle:
+# on the 2026-12-21 21:38 bench run the elbow switched 127 times in ~2 min of LIVE, with a
+# median jump of 19 deg at a switch versus 3 deg otherwise, and 74 of the 97 fallback runs
+# lasted 1-3 frames (depth missing for a moment, not a real change of source).
+CONTINUITY_HOLD_FRAMES = 3       # keep the last depth-based angle through a gap this long
+CONTINUITY_WINDOW_S = .35        # ...as long as the previous output is this recent
+CONTINUITY_STEP = dict(shoulder=6.0, elbow=10.0)  # max change per frame while crossing over
+CONTINUITY_SPIKE = dict(shoulder=30.0, elbow=35.0)  # a one-frame depth jump this big is a gap
+
+
+class Continuity:
+    """Bridge short depth gaps and cross over smoothly when the source changes.
+
+    Applied after Fusion. Depth-based ("fused", "depth_consensus") and skeleton-only
+    ("world") estimates of the same joint can sit 15-40 deg apart; without this, every
+    switch between them moved the robot by that difference in one frame. `self.mode`
+    reports per joint: "held" = last depth-based angle kept through a short gap (source
+    becomes "held": no new measurement), "blend" = moving from the previous output towards
+    the new source at CONTINUITY_STEP per frame (source keeps the measurement's label, so
+    source-specific checks such as the elbow depth guard still apply).
+    Only used while LIVE: calibration, resume and joint zeroing see fresh measurements.
+    """
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.state = {n: dict(value=None, kind=None, t=None, held=0, blending=False) for n in FUSED}
+        self.mode = {}
+
+    def __call__(self, angles, source, now):
+        self.mode = {}
+        if angles is None:
+            self.reset()
+            return angles, source
+        angles, source = dict(angles), dict(source)
+        for n in FUSED:
+            v, s, st = angles.get(n), source.get(n), self.state[n]
+            if v is None:
+                continue  # the joint is missing: downstream holds; the window runs out
+            recent = st["t"] is not None and 0 <= now - st["t"] <= CONTINUITY_WINDOW_S
+            if not recent:
+                st.update(held=0, blending=False)
+            kind = "depth" if s in ("fused", "depth_consensus") else "skeleton"
+            spike = (kind == "depth" and recent and st["kind"] == "depth"
+                     and abs(v - st["value"]) > CONTINUITY_SPIKE[n])
+            if (recent and st["kind"] == "depth" and (kind == "skeleton" or spike)
+                    and st["held"] < CONTINUITY_HOLD_FRAMES):
+                angles[n], source[n] = st["value"], "held"
+                self.mode[n] = "held"
+                st.update(held=st["held"] + 1, t=now)
+                continue
+            if recent and st["kind"] is not None and kind != st["kind"]:
+                st["blending"] = True
+            if recent and (st["blending"] or spike):
+                step = CONTINUITY_STEP[n]
+                out = st["value"] + max(-step, min(step, v - st["value"]))
+                st["blending"] = abs(v - out) > .5
+                angles[n] = out
+                self.mode[n] = "blend"
+            st.update(value=angles[n], kind=kind, t=now, held=0)
+        return angles, source
+
+
 class AngleFilter:
     """Median-of-3, then a frame-to-frame jump check, then smoothing.
 
@@ -476,6 +540,7 @@ class MirrorControl:
         self.absolute = {m for m in (2, 3, 4) if self.robot_zero is not None}
         self.abs_limits = dict(ABSOLUTE_LIMITS, **(absolute_limits or {}))
         self.fusion = Fusion()
+        self.continuity = Continuity()
         self.resync = False
         self.catching_up = set()  # joints returning after a long gap: they move slowly
         self.joint_good = {}      # last time each joint had a usable reading
@@ -533,6 +598,7 @@ class MirrorControl:
             return {k: (None if v is None else round(v, 2)) for k, v in (d or {}).items()}
         entry = dict(t=round(captured, 4), state=self.state, reason=self.reason, raw=r(raw),
                      skeleton=r(skeleton), depth=r(depth), source=self.source,
+                     continuity=self.continuity.mode or None,
                      operator_z=None if distance is None else round(distance, 3), verdict=verdicts,
                      filtered={n: (None if f.value is None else round(f.value, 2)) for n, f in self.filters.items()},
                      goal=self.goal, target=target, sent=sent, present=self.present,
@@ -783,6 +849,7 @@ class MirrorControl:
 
     def frame(self, frame, key, captured, now):
         self.telemetry = self.stall_check_t = None
+        self.continuity.mode = {}
         self.tracking = "HOLD"
         if self.fault is not None:
             self.tracking = "STOPPED"
@@ -860,6 +927,10 @@ class MirrorControl:
                             and abs(camera - depth["elbow"]) <= 12):
                         self.shadow_elbow = round((mapped + camera) / 2, 2)
         raw, self.source = self.fusion(skeleton, depth, checked_depth=checked_depth)
+        if self.state == "LIVE":
+            raw, self.source = self.continuity(raw, self.source, captured)
+        else:
+            self.continuity.reset()  # WAIT/STOPPED: calibration and resume use fresh readings
         # Keep skeleton.base in the camera frame for offline comparison. Correct
         # before collecting the neutral window, using the same frame as arm_heading.
         self.torso = None

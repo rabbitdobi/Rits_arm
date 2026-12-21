@@ -232,6 +232,9 @@ def arguments():
                         help="Experimental: retain consistent D455 depth when the Pose calibration exaggerates a bend")
     mirror.add_argument("--recover-elbow", action="store_true",
                         help="Experimental short elbow overlap recovery, relative IDs 002 and 003 only")
+    mirror.add_argument("--record-depth", action="store_true",
+                        help="Also save every D455 depth image (320x240, ~5-10 MB per 15 s) for offline "
+                             "analysis; ./demo.sh upload sends them")
     mirror.add_argument("--log-depth-patches", action="store_true", help="Log right shoulder, elbow and wrist Z16 neighborhoods for offline replay")
     mirror.add_argument("--audit-overlap", action="store_true", help="Log overlap estimates without driving motors")
     mirror.add_argument("--shoulder-floor", type=int, help="Minimum relative-mode ID 002 position in encoder counts")
@@ -537,6 +540,8 @@ def run_mirror(bus, limits, args, stack):
         controller = MirrorWithHand(live, hand)
     if args.log_depth_patches:
         vision.append("--log-depth-patches")
+    if args.record_depth:
+        vision.append("--record-depth")
     if not args.no_record:
         # Same timestamp as the log; ./demo.sh upload sends it to the private bench repository.
         video = out_dir / f"mirror-{stamp}.mp4"

@@ -175,7 +175,7 @@ PY
         manifest=.uploaded
         touch "$manifest"
         list=$(find "$VISION/output" calibration -maxdepth 1 -type f \
-               \( -name '*.jsonl' -o -name '*.csv' -o -name '*.json' -o -name 'mirror-*.mp4' \) \
+               \( -name '*.jsonl' -o -name '*.csv' -o -name '*.json' -o -name 'mirror-*.mp4' -o -name '*.depthrec-*.npz' \) \
                2>/dev/null | sort || true)
         todo=()
         stamps=()
@@ -218,6 +218,9 @@ PY
                 else
                     cp "$f" "$out"
                 fi
+            elif [[ "$f" == *.npz ]]; then
+                out="$dest/$name"   # already compressed
+                cp "$f" "$out"
             else
                 out="$dest/$name.gz"
                 gzip -c "$f" > "$out"

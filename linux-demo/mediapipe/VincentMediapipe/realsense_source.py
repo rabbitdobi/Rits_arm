@@ -1,6 +1,7 @@
 """Aligned D455 acquisition and conservative metric landmark measurements."""
 
 import math
+import time
 import os
 import json
 
@@ -181,12 +182,15 @@ class RealSenseSource:
         return self.started
 
     def read(self):
+        t0 = time.perf_counter()
         frames = self.pipeline.wait_for_frames(self.frame_timeout_ms)
+        t1 = time.perf_counter()
         native_depth = frames.get_depth_frame()
         if not native_depth:
             raise RuntimeError("D455 frameset missing native depth")
         self.native_raw = np.asanyarray(native_depth.get_data()).copy()
         aligned = self.align.process(frames)
+        t2 = time.perf_counter()
         self.depth_frame = aligned.get_depth_frame()
         color = aligned.get_color_frame()
         if not self.depth_frame or not color:
@@ -203,7 +207,12 @@ class RealSenseSource:
         self.raw = np.asanyarray(self.depth_frame.get_data()).copy()
         self.capture_metadata["aligned_valid_fraction"] = float((self.raw > 0).mean())
         self.intrinsics = self.depth_frame.profile.as_video_stream_profile().get_intrinsics()
-        return True, np.asanyarray(color.get_data()).copy()
+        image = np.asanyarray(color.get_data()).copy()
+        # wait = blocked until the D455 delivered a frame (idle time, not work); align = depth
+        # reprojected onto the colour image; copy = numpy copies and validity counts.
+        self.read_ms = dict(wait=(t1 - t0) * 1000, align=(t2 - t1) * 1000,
+                            copy=(time.perf_counter() - t2) * 1000)
+        return True, image
 
     def measure(self, landmarks):
         depth = metric_hand(landmarks, self.raw, self.scale,
