@@ -57,6 +57,8 @@ class HandLink:
         cal = wrist_cal or DEFAULT_WRIST
         self.wrist_lo, self.wrist_hi = sorted((cal["palm"], cal["back"]))
         self.wrist_neutral = cal["neutral"]
+        # wrist_sign -1 swaps which robot stop shows the palm to the camera.
+        self.wrist_ends = (cal["palm"], cal["back"]) if wrist_sign == 1 else (cal["back"], cal["palm"])
         # The firmware leaves the wrist unpowered until the first six-value line, then slews it
         # there itself; the first value is the measured neutral, inside the stops.
         self.wrist_value = self.wrist_neutral
@@ -78,11 +80,17 @@ class HandLink:
                 self.old_firmware = True
 
     def _wrist_target(self, wrist):
+        """Robot wrist value for the palm's rotation: 0 deg (palm to camera) is one stop,
+        180 deg (back to camera) the other, 90 deg (palm sideways) the middle."""
         twist = wrist.get("twist_rad") if wrist.get("valid") else None
         if not isinstance(twist, (int, float)) or not math.isfinite(twist):
             return None
-        return _clamp(round(self.wrist_neutral + self.sign * self.gain * math.degrees(twist)),
-                      self.wrist_lo, self.wrist_hi)
+        deg = math.degrees(twist)
+        if deg < -90:   # just past "back to camera" the other way round: stay at that stop
+            deg += 360
+        frac = max(0.0, min(1.0, deg * self.gain / 180))
+        start, end = self.wrist_ends
+        return _clamp(round(start + (end - start) * frac), self.wrist_lo, self.wrist_hi)
 
     def update(self, frame, now, paused=False):
         """Send one packet when targets are fresh. Returns the packet sent, or None."""

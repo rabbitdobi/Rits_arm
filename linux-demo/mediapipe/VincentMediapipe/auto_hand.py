@@ -6,9 +6,12 @@ close the hand a few times; once every finger has moved through a clear range, t
 that. Pressing O or F still works and then takes over from the automatic range.
 
 Wrist: the palm's rotation about the forearm (elbow -> wrist from the pose model), measured
-from "thumb up" (index knuckle straight above the little-finger knuckle). No neutral key is
-needed and raising or swinging the arm does not count as rotation. With the forearm nearly
-vertical "up" gives no reference, so the wrist holds.
+from "palm facing the camera": 0 deg palm to camera, about 90 deg palm sideways, 180 deg back
+of the hand to the camera. No neutral key is needed and raising or swinging the arm does not
+count as rotation. Only with the forearm pointing at the camera is there no reference; the
+wrist then holds. (A first version measured from "thumb up"; on the 2026-12-21 18:32 run three
+frames with a raised forearm and the palm to the camera read -63/-30/-82 deg that way and
+-6/15/9 deg this way.)
 """
 from collections import deque
 import math
@@ -18,7 +21,7 @@ import numpy as np
 WINDOW_MS = 20000
 MIN_SPAN = 0.3          # feature units (finger reach / palm length); open-fist was ~0.9 on 2026-12-21
 MIN_SAMPLES = 30
-UP = np.array([0.0, -1.0, 0.0])  # MediaPipe world axes: +y points down
+TO_CAMERA = np.array([0.0, 0.0, -1.0])  # MediaPipe world axes: +z points away from the camera
 
 
 class AutoFingerRange:
@@ -69,7 +72,7 @@ def _vec(p):
 
 
 def forearm_twist(hand_world, arm_world, min_visibility=0.5):
-    """(angle_rad, reason): palm rotation about the forearm, 0 = thumb up; angle None if unknown."""
+    """(angle_rad, reason): palm rotation about the forearm, 0 = palm to camera; None if unknown."""
     if hand_world is None or len(hand_world) != 21:
         return None, "hand_unavailable"
     if not arm_world or "Right_Elbow" not in arm_world or "Right_Wrist" not in arm_world:
@@ -81,17 +84,17 @@ def forearm_twist(hand_world, arm_world, min_visibility=0.5):
     if np.linalg.norm(axis) < 0.08:
         return None, "forearm_too_short"
     axis /= np.linalg.norm(axis)
-    side = np.array([hand_world[5].x - hand_world[17].x, hand_world[5].y - hand_world[17].y,
-                     hand_world[5].z - hand_world[17].z], dtype=float)  # pinky knuckle -> index knuckle
-    up = UP - np.dot(UP, axis) * axis
-    side = side - np.dot(side, axis) * axis
-    if np.linalg.norm(up) < 0.4:
-        return None, "forearm_vertical"
-    if np.linalg.norm(side) < 1e-4:
+    p = np.array([[q.x, q.y, q.z] for q in hand_world], dtype=float)
+    normal = np.cross(p[5] - p[0], p[17] - p[0])  # out of the palm for a right hand
+    ref = TO_CAMERA - np.dot(TO_CAMERA, axis) * axis
+    normal = normal - np.dot(normal, axis) * axis
+    if np.linalg.norm(ref) < 0.4:
+        return None, "forearm_at_camera"
+    if np.linalg.norm(normal) < 1e-6:
         return None, "palm_edge_on"
-    up /= np.linalg.norm(up)
-    side /= np.linalg.norm(side)
-    return math.atan2(np.dot(axis, np.cross(up, side)), np.dot(up, side)), "forearm_twist"
+    ref /= np.linalg.norm(ref)
+    normal /= np.linalg.norm(normal)
+    return math.atan2(np.dot(axis, np.cross(ref, normal)), np.dot(ref, normal)), "forearm_twist"
 
 
 def apply(auto, unified, targets, hand_world, arm_world, t):

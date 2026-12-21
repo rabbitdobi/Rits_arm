@@ -249,7 +249,7 @@ def arguments():
     mirror.add_argument("--no-wrist", action="store_true",
                         help="With --hand-port: fingers only, the hand's wrist servo stays put")
     mirror.add_argument("--wrist-sign", type=int, choices=(1, -1), default=1,
-                        help="Flip the hand's wrist rotation direction (-1)")
+                        help="-1 swaps which wrist stop the robot uses for 'palm to camera'")
     mirror.add_argument("--wrist-gain", type=float, default=1.0,
                         help="Hand wrist servo degrees per degree of palm twist (0-3)")
     mirror.add_argument("--shoulder-board", type=int, default=850,
@@ -435,7 +435,7 @@ def run_mirror(bus, limits, args, stack):
         print(f"Hand on {args.hand_port}: {'READY' if b'READY' in hello else 'connected (no READY seen)'}. "
               "No keys needed: once the arm is LIVE, open and close your right hand fully a few "
               "times; the fingers then follow.\n"
-              + ("" if args.no_wrist else "The wrist turns with your forearm rotation (thumb up = middle). ")
+              + ("" if args.no_wrist else "The wrist turns with your forearm rotation (palm to camera = one stop, sideways = middle). ")
               + "If the hand is not tracked, step a little closer.")
     bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"

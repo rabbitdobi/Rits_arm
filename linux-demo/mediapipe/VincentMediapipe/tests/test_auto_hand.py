@@ -10,39 +10,46 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auto_hand import AutoFingerRange, apply, forearm_twist
 
 
-def arm(wrist=(0.3, 0.0, -0.2), elbow=(0.3, 0.0, 0.1), vis=0.9):
+def arm(wrist=(0.3, -0.25, 0.0), elbow=(0.3, 0.05, 0.0), vis=0.9):
+    """Default: forearm raised straight up (+y is down)."""
     return {"Right_Elbow": dict(zip("xyz", elbow), visibility=vis),
             "Right_Wrist": dict(zip("xyz", wrist), visibility=vis)}
 
 
-def hand(side):
+def hand(normal):
+    """21 points whose palm normal cross(p5 - p0, p17 - p0) points along `normal`."""
+    n = np.array(normal, dtype=float)
+    u = np.cross(n, [1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.cross(n, [0.0, 1.0, 0.0])
+    u /= np.linalg.norm(u)
+    v = np.cross(n, u)
     pts = [NS(x=0.0, y=0.0, z=0.0) for _ in range(21)]
-    pts[5] = NS(x=side[0] / 2, y=side[1] / 2, z=side[2] / 2)
-    pts[17] = NS(x=-side[0] / 2, y=-side[1] / 2, z=-side[2] / 2)
+    pts[5] = NS(x=u[0] * .08, y=u[1] * .08, z=u[2] * .08)
+    pts[17] = NS(x=v[0] * .08, y=v[1] * .08, z=v[2] * .08)
     return pts
 
 
 class Twist(unittest.TestCase):
-    # Forearm pointing at the camera (-z); "up" is -y.
-    def test_thumb_up_is_zero(self):
-        angle, reason = forearm_twist(hand((0, -0.05, 0)), arm())
+    def test_palm_to_camera_is_zero(self):
+        angle, reason = forearm_twist(hand((0, 0, -1)), arm())
         self.assertEqual(reason, "forearm_twist")
         self.assertAlmostEqual(angle, 0.0, places=6)
 
-    def test_quarter_turns_have_opposite_signs(self):
-        a, _ = forearm_twist(hand((0.05, 0, 0)), arm())
-        b, _ = forearm_twist(hand((-0.05, 0, 0)), arm())
+    def test_sideways_is_quarter_turn_and_back_is_half(self):
+        a, _ = forearm_twist(hand((1, 0, 0)), arm())
+        b, _ = forearm_twist(hand((-1, 0, 0)), arm())
+        c, _ = forearm_twist(hand((0, 0, 1)), arm())
         self.assertAlmostEqual(abs(a), math.pi / 2, places=6)
         self.assertAlmostEqual(a, -b, places=6)
+        self.assertAlmostEqual(abs(c), math.pi, places=6)
 
     def test_swinging_the_arm_alone_is_not_rotation(self):
-        # Forearm pointing right instead of forward, palm still thumb up: still 0.
-        angle, _ = forearm_twist(hand((0, -0.05, 0)), arm(wrist=(0.6, 0, 0.1)))
+        # Forearm pointing to the side instead of up, palm still to the camera: still 0.
+        angle, _ = forearm_twist(hand((0, 0, -1)), arm(wrist=(0.6, 0.05, 0.0)))
         self.assertAlmostEqual(angle, 0.0, places=6)
 
-    def test_vertical_forearm_and_hidden_elbow_hold(self):
-        self.assertEqual(forearm_twist(hand((0, -0.05, 0)), arm(wrist=(0.3, -0.3, 0.1)))[1], "forearm_vertical")
-        self.assertEqual(forearm_twist(hand((0, -0.05, 0)), arm(vis=0.1))[1], "elbow_not_seen")
+    def test_forearm_at_camera_and_hidden_elbow_hold(self):
+        self.assertEqual(forearm_twist(hand((0, 0, -1)), arm(wrist=(0.3, 0.05, -0.3)))[1], "forearm_at_camera")
+        self.assertEqual(forearm_twist(hand((0, 0, -1)), arm(vis=0.1))[1], "elbow_not_seen")
         self.assertEqual(forearm_twist(None, arm())[1], "hand_unavailable")
 
 
@@ -82,7 +89,7 @@ class Range(unittest.TestCase):
     def test_apply_replaces_wrist(self):
         u, a = NS(calibration={}), AutoFingerRange()
         t = targets([1.0] * 5)
-        apply(a, u, t, hand((0, -0.05, 0)), arm(), 0)
+        apply(a, u, t, hand((0, 0, -1)), arm(), 0)
         self.assertTrue(t["wrist"]["valid"])
         self.assertEqual(t["wrist"]["method"], "forearm_axis")
         self.assertEqual(len(t["hand_world"]), 21)

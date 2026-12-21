@@ -62,18 +62,26 @@ class HandLinkTest(unittest.TestCase):
         link.update(frame(2), 0.2)    # same camera frame
         self.assertEqual(len(port.written), 1)
 
-    def test_wrist_reaches_but_never_passes_stops(self):
-        port = FakePort()
-        link = HandLink(port, wrist_cal=CAL)
-        self.run_frames(link, [frame(i, twist_deg=170) for i in range(1, 40)])
-        self.assertEqual(port.written[-1].split(",")[-1], "170\n")
-        link2 = HandLink(FakePort(), wrist_cal=CAL, wrist_sign=-1)
-        self.run_frames(link2, [frame(i, twist_deg=170) for i in range(1, 40)])
-        self.assertEqual(link2.wrist_value, 20)
-
-    def test_wrist_neutral_offset(self):
+    def test_wrist_maps_palm_and_back_to_the_stops(self):
         link = HandLink(FakePort(), wrist_cal=CAL)
-        self.run_frames(link, [frame(i, twist_deg=0) for i in range(1, 10)])
+        t = [0]
+
+        def hold(deg):
+            for _ in range(40):
+                t[0] += 1
+                link.update(frame(t[0], twist_deg=deg), t[0] * 0.06)
+            return link.wrist_value
+        self.assertEqual(hold(180), 170)   # back to camera
+        self.assertEqual(hold(0), 20)      # palm to camera
+        self.assertEqual(hold(-30), 20)    # the unnatural way round: stays at the palm stop
+        self.assertEqual(hold(-170), 170)  # just past 180: stays at the back stop
+        swapped = HandLink(FakePort(), wrist_cal=CAL, wrist_sign=-1)
+        self.run_frames(swapped, [frame(i, twist_deg=180) for i in range(1, 40)])
+        self.assertEqual(swapped.wrist_value, 20)
+
+    def test_palm_sideways_is_the_middle(self):
+        link = HandLink(FakePort(), wrist_cal=CAL)
+        self.run_frames(link, [frame(i, twist_deg=90) for i in range(1, 10)])
         self.assertEqual(link.wrist_value, 95)
 
     def test_no_wrist_sends_five(self):
