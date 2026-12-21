@@ -243,6 +243,9 @@ def arguments():
     mirror.add_argument("--hand-port",
                         help="Arduino hand on the arm (e.g. /dev/ttyACM0): fingers and wrist rotation "
                              "follow your right hand; O open hand, F fist, W wrist neutral")
+    mirror.add_argument("--no-hand-roi", action="store_true",
+                        help="With --hand-port: search the whole frame for the hand instead of a zoomed "
+                             "crop around the wrist (for comparison)")
     mirror.add_argument("--no-wrist", action="store_true",
                         help="With --hand-port: fingers only, the hand's wrist servo stays put")
     mirror.add_argument("--wrist-sign", type=int, choices=(1, -1), default=1,
@@ -478,7 +481,8 @@ def run_mirror(bus, limits, args, stack):
                                    start_goal=goal, limits=limits,
                                    hand=None if not args.hand_port else dict(
                                        port=args.hand_port, wrist=not args.no_wrist,
-                                       wrist_sign=args.wrist_sign, wrist_gain=args.wrist_gain))) + "\n")
+                                       wrist_sign=args.wrist_sign, wrist_gain=args.wrist_gain,
+                                       hand_roi=not args.no_hand_roi))) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
           f"mirroring starts by itself. Log: {log_path}")
     from main import parse_args, run
@@ -501,7 +505,10 @@ def run_mirror(bus, limits, args, stack):
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)
     vision = ["--realsense", "--no-trails", "--arm-tracking", "--right-arm-only"]
-    vision += ["--hand-targets"] if hand_port is not None else ["--no-hands"]
+    if hand_port is None:
+        vision.append("--no-hands")
+    else:
+        vision += ["--hand-targets"] + ([] if args.no_hand_roi else ["--hand-roi"])
     controller = live
     if hand_port is not None:
         from hand_link import HandLink, MirrorWithHand, load_wrist

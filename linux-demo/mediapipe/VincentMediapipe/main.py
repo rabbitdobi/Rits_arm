@@ -49,6 +49,9 @@ def parse_args(argv=None):
     parser.add_argument("--unified-preview", action="store_true", help="Simulation-only fingers, wrist and arm; O/F/W/Space calibrate, R resets")
     parser.add_argument("--hand-targets", action="store_true",
                         help="Finger and wrist-twist targets for a live hand (O/F/W calibrate); no extra panel")
+    parser.add_argument("--hand-roi", action="store_true",
+                        help="Find the right hand in a zoomed crop around the pose's right wrist "
+                             "(scans the full frame when lost); needs --arm-tracking")
     parser.add_argument("--teleop-config", type=Path, help="Unverified simulation model JSON")
     parser.add_argument("--log-depth-patches", action="store_true", help="Include right-arm depth patches in human-arm JSONL")
     parser.add_argument("--right-arm-only", action="store_true", help="Keep right arm and torso references only")
@@ -72,6 +75,8 @@ def parse_args(argv=None):
         if not args.realsense:
             parser.error("--arm-retarget requires --realsense")
         args.arm_tracking = True
+    if args.hand_roi and (args.no_hands or not args.arm_tracking):
+        parser.error("--hand-roi needs --arm-tracking and the hand model")
     if args.hand_targets and args.no_hands:
         parser.error("--hand-targets needs the hand model: drop --no-hands")
     if args.log_depth_patches and not (args.realsense and args.arm_tracking):
@@ -182,6 +187,12 @@ def run(args, live=None):
             min_hand_detection_confidence=0.6, min_hand_presence_confidence=0.6,
             min_tracking_confidence=0.6)
         detector = stack.enter_context(mp.tasks.vision.HandLandmarker.create_from_options(options))
+        hand_finder = None
+        if args.hand_roi:
+            from hand_roi import HandFinder
+            crop_detector = stack.enter_context(mp.tasks.vision.HandLandmarker.create_from_options(options))
+            hand_finder = HandFinder(crop_detector, detector,
+                                     lambda r: select_right_hand(r, prefer_largest=args.realsense))
         pose_detector = arm_tracker = None
         if args.arm_tracking:
             from human_arm import HumanArmTracker, select_pose, HUMAN_ARM_FIELDS, write_human_arm_csv, hand_wrists_from_result
@@ -275,7 +286,14 @@ def run(args, live=None):
             last_timestamp = timestamp_ms
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB,
                                 data=cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
-            if args.no_hands:  # mirror mode: the pose model alone, roughly twice the frame rate
+            pose_result = None
+            if hand_finder is not None:
+                # Pose first: its right wrist tells the hand model where to zoom in.
+                pose_result = pose_detector.detect_for_video(mp_image, timestamp_ms)
+                pose_index = select_pose(pose_result)
+                result = hand_finder.find(image, None if pose_index is None
+                                          else pose_result.pose_landmarks[pose_index], timestamp_ms, mp_image)
+            elif args.no_hands:  # mirror mode: the pose model alone, roughly twice the frame rate
                 from types import SimpleNamespace
                 result = SimpleNamespace(hand_landmarks=[], handedness=[], hand_world_landmarks=[])
             else:
@@ -290,8 +308,9 @@ def run(args, live=None):
                 frame["depth"] = cap.measure(landmarks)
                 write_depth_csv(depth_writer, frame["depth"], timestamp_ms, frame["tracked"], score)
             if pose_detector is not None:
-                pose_result = pose_detector.detect_for_video(mp_image, timestamp_ms)
-                pose_index = select_pose(pose_result)
+                if pose_result is None:
+                    pose_result = pose_detector.detect_for_video(mp_image, timestamp_ms)
+                    pose_index = select_pose(pose_result)
                 body_landmarks = None if pose_index is None else pose_result.pose_landmarks[pose_index]
                 depth_args = ((cap.raw, cap.scale,
                                lambda pixel, z: cap.rs.rs2_deproject_pixel_to_point(cap.intrinsics, pixel, z))
@@ -353,6 +372,14 @@ def run(args, live=None):
                 if dashboard:
                     view = ("Camera", "Depth", "Pose")[mirror_view_index]
                     display = cap.depth_view() if view == "Depth" else cv2.flip(image, 1)
+                    if hand_finder is not None and hand_finder.roi is not None and view == "Camera":
+                        # Zoom box on the mirrored view: green = hand in the crop, yellow = found by a
+                        # full-frame scan, red = not found.
+                        x0, y0, side = hand_finder.roi
+                        x0 = display.shape[1] - x0 - side
+                        colour = {"crop": (90, 220, 90), "full": (40, 200, 240)}.get(hand_finder.source, (60, 60, 230))
+                        display = display.copy()
+                        cv2.rectangle(display, (x0, y0), (x0 + side, y0 + side), colour, 2)
                     display = render_mirror(display, frame["human_arm"], live, fps, elapsed_ms,
                                             show_stabilized, view, video_output is not None)
                     hand_status = getattr(live, "hand_status", None)
@@ -444,6 +471,11 @@ def run(args, live=None):
             if args.max_frames is not None and frame_index >= args.max_frames:
                 stop_reason = "frame_limit"
                 break
+        if hand_finder is not None and hand_finder.stats["frames"]:
+            st = hand_finder.stats
+            print(f"Right hand found in {st['crop'] + st['full']}/{st['frames']} frames "
+                  f"(zoomed crop {st['crop']}, full-frame scan {st['full']}; {st['full_scans']} full scans).",
+                  file=sys.stderr)
         if arm_tracker is not None:
             quality = arm_tracker.quality.session
             total = quality['frames']
