@@ -138,6 +138,23 @@ PY
         shift
         python linux_teleop.py mirror --arm-port "$ARM" --hand-port "$HAND" "$@"
         ;;
+    flash-hand)
+        # Compile and upload arduino/arduinohand to the hand's Arduino Uno with arduino-cli.
+        need_port "$HAND"
+        cli=$(command -v arduino-cli || echo "$HOME/.local/bin/arduino-cli")
+        if [[ ! -x "$cli" ]]; then
+            echo "arduino-cli is not installed. Install it once (no password needed):" >&2
+            echo "  mkdir -p ~/.local/bin && curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR=~/.local/bin sh" >&2
+            exit 1
+        fi
+        "$cli" core list 2>/dev/null | grep -q '^arduino:avr' || { "$cli" core update-index && "$cli" core install arduino:avr; }
+        "$cli" lib list 2>/dev/null | grep -q '^Servo ' || "$cli" lib install Servo
+        sketch=../arduino/arduinohand
+        grep -q 'WRIST_MAX = 180' "$sketch/arduinohand.ino" || { echo "Old sketch in $sketch: run git pull first" >&2; exit 1; }
+        "$cli" compile --fqbn arduino:avr:uno "$sketch"
+        "$cli" upload -p "$HAND" --fqbn arduino:avr:uno "$sketch"
+        echo "Uploaded. Next: ./demo.sh wrist-limits"
+        ;;
     wrist-limits)
         # Find the hand's wrist-rotation end stops (palm side / back side) by typing values.
         need_port "$HAND"
@@ -267,6 +284,7 @@ Usage: ./demo.sh <step>
   mirror-hand  mirror + the Arduino hand on the arm: fingers and wrist rotation follow
            your right hand (keys: O open hand, F fist, W wrist neutral). Options as mirror,
            plus --no-wrist, --wrist-sign -1, --wrist-gain 0.5
+  flash-hand    upload arduino/arduinohand to the hand's Arduino (needs arduino-cli)
   wrist-limits  find and save the hand's wrist-rotation stops (once, before mirror-hand)
   hand     Arduino five-finger output only
   both     arm + hand together
