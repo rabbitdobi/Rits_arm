@@ -172,7 +172,21 @@ def run(args, live=None):
             stack.callback(restore_user_ownership, created_paths)
             # Live control: a short camera stall just holds the arm (the controller skips stale
             # frames); only a stall longer than this ends the run.
-            cap = RealSenseSource() if live is None else RealSenseSource(frame_timeout_ms=1500)
+            if live is None:
+                cap = RealSenseSource()
+            else:
+                # Live control reopens the D455 right after its pre-check; a D455 on a marginal USB
+                # link sometimes needs a second try (seen 2026-12-21: "Frame didn't arrive").
+                for attempt in range(3):
+                    try:
+                        cap = RealSenseSource(frame_timeout_ms=1500)
+                        break
+                    except RuntimeError as exc:
+                        if attempt == 2 or "Frame didn't arrive" not in str(exc):
+                            raise
+                        print(f"D455 gave no frames ({exc}); retrying in 2 s ({attempt + 2}/3). "
+                              "The arm holds its position meanwhile.", file=sys.stderr)
+                        time.sleep(2)
         else:
             cap = cv2.VideoCapture(str(args.video) if args.video is not None else args.camera)
         stack.callback(cap.release)
