@@ -347,7 +347,19 @@ def run(args, live=None):
         mirror_view_index = 0
         dashboard = args.right_arm_only and args.arm_tracking and live is not None
         if dashboard:
-            from mirror_view import render_mirror
+            from dashboard_thread import DashboardThread, notice
+
+            def open_dashboard_video(size):
+                video = VideoRecorder(video_output, video_fps or 30, size)
+                created_paths.append(video_output)
+                print(f"Video recording: {video_output.resolve()}", file=sys.stderr)
+                return video
+
+            if video_output is not None and args.realsense:
+                ensure_output_directory(video_output.parent, created_paths)
+            shown = trouble = None
+            painter = DashboardThread(open_dashboard_video if video_output is not None else None)
+            stack.callback(painter.close)  # never blocks; the video is finished after the arm's shutdown
 
         while True:
             laps = Laps()
@@ -471,22 +483,23 @@ def run(args, live=None):
             if not args.headless or video_output is not None:
                 if dashboard:
                     view = ("Camera", "Depth", "Pose")[mirror_view_index]
-                    display = cap.depth_view() if view == "Depth" else cv2.flip(image, 1)
-                    if hand_finder is not None and hand_finder.roi is not None and view == "Camera":
-                        # Zoom box on the mirrored view: green = hand in the crop, yellow = found by a
-                        # full-frame scan, red = not found.
-                        x0, y0, side = hand_finder.roi
-                        x0 = display.shape[1] - x0 - side
-                        colour = {"crop": (90, 220, 90), "full": (40, 200, 240)}.get(hand_finder.source, (60, 60, 230))
-                        display = display.copy()
-                        cv2.rectangle(display, (x0, y0), (x0 + side, y0 + side), colour, 2)
-                    display = render_mirror(display, frame["human_arm"], live, fps, elapsed_ms,
-                                            show_stabilized, view, video_output is not None)
-                    hand_status = getattr(live, "hand_status", None)
-                    if hand_status:
-                        # Right panel, under the Depth/Range line.
-                        cv2.putText(display, hand_status[:62], (665, 538),
-                                    cv2.FONT_HERSHEY_SIMPLEX, .44, (120, 230, 120), 1, cv2.LINE_AA)
+                    depth_view = view == "Depth"
+                    roi = (None if hand_finder is None or hand_finder.roi is None or view != "Camera"
+                           else (hand_finder.roi, hand_finder.source))
+                    # Drawn and recorded in the background; shown one frame later.
+                    painter.submit(cap.depth_view() if depth_view else image, frame["human_arm"], live, fps,
+                                   elapsed_ms, show_stabilized, view, mirrored=depth_view, roi=roi)
+                    display = painter.latest()
+                    previous_trouble, trouble = trouble, painter.trouble()
+                    if display is not None:
+                        shown = display
+                    if trouble is not None:
+                        if trouble != previous_trouble:
+                            print(f"{trouble}: arm stopped.", file=sys.stderr)
+                        display = notice(f"{trouble} - ARM STOPPED. G resumes once it updates, Q exits", shown)
+                    elif shown is None:
+                        # Opens the window (and its keys) before the first drawing is ready.
+                        shown = display = notice("Starting...")
                 else:
                     display = cv2.flip(image, 1)
                     if not args.no_trails:
@@ -522,7 +535,7 @@ def run(args, live=None):
                         cv2.rectangle(display, (0, 30), (display.shape[1], 58), (15, 15, 15), -1)
                         cv2.putText(display, live.status, (8, 50),
                                     cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 230, 255), 1, cv2.LINE_AA)
-                if video_output is not None:
+                if video_output is not None and not dashboard:
                     if recorder is None:
                         height, width = display.shape[:2]
                         if args.realsense:
@@ -537,7 +550,8 @@ def run(args, live=None):
                 window_title = "Human Arm - Shoulder Elbow Wrist" if args.arm_tracking else "uHand UNO - Right Hand Motion"
                 if dashboard:
                     window_title = "RITS | Arm Mirror"
-                cv2.imshow(window_title, display)
+                if display is not None:
+                    cv2.imshow(window_title, display)
                 key = cv2.waitKey(1) & 0xFF
                 laps.lap("show")
                 if key in (ord("q"), 27):
@@ -547,6 +561,8 @@ def run(args, live=None):
                     if cv2.getWindowProperty(window_title, cv2.WND_PROP_VISIBLE) < 1:
                         stop_reason = "window_closed"
                         break
+                    if dashboard and trouble is not None:
+                        key = ord("s")  # nobody can see the arm's state: hold it, and keep holding
                     live.frame(frame, key, now, time.perf_counter())
                     laps.lap("control")
                 if dashboard and args.realsense and key in (ord("d"), ord("D")):
@@ -573,6 +589,8 @@ def run(args, live=None):
                         controller.reset()
             record = laps.record(timestamp_ms, frame_index - 1,
                                  getattr(cap, "read_ms", None) if args.realsense else None)
+            if dashboard and painter.draw_ms:
+                record["dashboard_ms"] = round(painter.draw_ms[-1], 2)  # in its own thread, not in loop_ms
             timing.add(record)
             timing_log.write(json.dumps(record, allow_nan=False, separators=(",", ":")) + "\n")
             if args.max_frames is not None and frame_index >= args.max_frames:
@@ -592,6 +610,9 @@ def run(args, live=None):
                       f"geometry valid {quality['geometry_valid_frames']}/{total}. "
                       "Availability is not accuracy.", file=sys.stderr)
         print(timing.summary(), file=sys.stderr)
+        if dashboard:
+            painter.close()
+            print(painter.summary(), file=sys.stderr)
         if depth_recorder is not None:
             depth_recorder.close()
             print(f"Depth images: writing the last {depth_recorder.queue.qsize()} queued frames in the "
