@@ -80,4 +80,4 @@ class QualityTests(unittest.TestCase):
 
         self.assertEqual(response(True, False), response(False, False))
         for baseline, guarded in zip(response(False, True), response(True, True)):
-            self.assertLessEqual(guarded, baseline + 1)
+            self.assertLessEqual(guarded, baseline + 2)   # 0.1 s at this 20 fps

@@ -7,7 +7,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from arm_mirror import Continuity, CONTINUITY_HOLD_FRAMES, CONTINUITY_STEP
+from arm_mirror import Continuity, CONTINUITY_HOLD_S, CONTINUITY_SPEED, FRAME_S
 from depth_recorder import DepthRecorder
 
 
@@ -24,17 +24,28 @@ class ContinuityTest(unittest.TestCase):
         self.assertEqual(out[5][1]["elbow"], "fused")
 
     def test_long_gap_crosses_over_at_limited_speed(self):
-        rows = [(100, "fused")] * 3 + [(60, "world")] * (CONTINUITY_HOLD_FRAMES + 6)
-        out = self.feed(Continuity(), rows)
-        after = [a["elbow"] for a, _ in out[3 + CONTINUITY_HOLD_FRAMES:]]
-        steps = [abs(b - a) for a, b in zip([100] + after, after)]
-        self.assertLessEqual(max(steps), CONTINUITY_STEP["elbow"] + 1e-9)
-        self.assertEqual(after[-1], 60)
+        for dt in (.033, .044, .067, .1):
+            rows = [(100, "fused")] * 3 + [(60, "world")] * round(.8 / dt)
+            out = self.feed(Continuity(), rows, dt)
+            held = sum(s["elbow"] == "held" for _, s in out)
+            self.assertLessEqual(abs(held * min(dt, FRAME_S) - CONTINUITY_HOLD_S), dt)
+            after = [a["elbow"] for a, _ in out[3 + held:]]
+            steps = [abs(b - a) for a, b in zip([100] + after, after)]
+            self.assertLessEqual(max(steps), CONTINUITY_SPEED["elbow"] * min(dt, FRAME_S) + 1e-9)
+            self.assertEqual(after[-1], 60)
 
     def test_one_frame_depth_spike_is_ignored(self):
         out = self.feed(Continuity(), [(90, "fused")] * 3 + [(160, "fused"), (91, "fused")])
         self.assertEqual(out[3][0]["elbow"], 90)
         self.assertEqual(out[4][0]["elbow"], 91)
+
+    def test_missing_frames_do_not_use_up_the_hold(self):
+        c = Continuity()
+        c({"base": 40.0}, {"base": "fused"}, 0.0)
+        for i in range(1, 4):
+            c({"base": None}, {}, i * .067)
+        a, s = c({"base": 60.0}, {"base": "world"}, 4 * .067)
+        self.assertEqual((a["base"], s["base"]), (40.0, "held"))
 
     def test_old_output_is_not_reused_after_a_pause(self):
         c = Continuity()

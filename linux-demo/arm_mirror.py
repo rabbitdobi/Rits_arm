@@ -38,16 +38,23 @@ STEADY_S = 0.6            # how long the arm must be steady to engage
 STEADY_MIN_FRAMES = 4
 STEADY_DEG = 8.0          # max spread of each used angle over STEADY_S
 JUMP_DEG = 35.0           # a (median-of-3) sample this far from the previous one is a suspect...
-CONFIRM_DEG = 15.0        # ...accepted once the next sample lands within this of it (a real move)
+CONFIRM_DEG = 15.0        # ...accepted once later samples stay within this of it (a real move)...
+CONFIRM_S = 0.045         # ...for this long: the next sample up to ~20 fps, the one after at 30 fps
+# The filters below were tuned on runs with a new frame every 67 ms (15 fps). Their weights and
+# steps are given per such frame and scaled down for shorter intervals (per_frame), so a faster
+# vision loop filters the same. An interval counts as FRAME_S at most: one late frame never gets
+# more influence than it was tuned for.
+FRAME_S = 0.067
 DEADBAND_DEG = 1.5
-SMOOTHING = 0.65          # weight of each accepted sample (higher = less lag)
+SMOOTHING = 0.65          # weight of an accepted sample per FRAME_S (higher = less lag)
 LAG_COUNTS = 60           # allowed motor lag behind the goal (beyond normal motion lag)
 HOLD_SLACK_COUNTS = 12    # a stop keeps the goal of a motor within this of it (gravity sag, ~1 deg)
 MIN_VISIBILITY = 0.5
 MIN_YAW_REACH_M = 0.10    # upper arm shorter than this seen from above: yaw undefined (hanging)
 WRIST_MAX_FOREARM_ELEV = 65.0  # wrist pitch undefined when the forearm is near vertical
 AGREE_DEG = 15.0          # depth and skeleton (after bias removal) within this are averaged
-BIAS_WINDOW = 40          # recent depth-minus-skeleton differences used to estimate the bias
+BIAS_WINDOW = 40          # recent depth-minus-skeleton differences used to estimate the bias...
+BIAS_WINDOW_S = 2.6       # ...at least this many and at least this long
 FUSED = ("shoulder", "elbow")
 # Base heading from depth. The skeleton guesses how far the elbow is in front of or behind
 # the shoulder: over 14 bench runs (2026-12-18 and 12-21, 9656 frames) its out-of-plane
@@ -57,6 +64,7 @@ BASE_DEPTH_BONE_M = (0.18, 0.42)  # upper arm measured outside this: a depth edg
 BASE_DISAGREE_DEG = 100.0         # depth this far from the skeleton heading is not used
 BASE_SPIKE_DEG = 40.0             # nor a jump this big from the previous depth heading
 BASE_CONFIRM_FRAMES = 3           # after a longer loss, depth counts again once this many...
+BASE_CONFIRM_S = 0.12             # ...over at least this long...
 BASE_CONFIRM_DEG = 25.0           # ...consecutive readings follow each other this closely
 OPERATOR_Z = (0.7, 2.5)
 OVERLAP_SEGMENT = 0.35    # 2D upper arm or forearm shorter than this x shoulder width: overlapped
@@ -281,7 +289,12 @@ ELBOW_CALIBRATION = ((25, 10.6), (35, 13.3), (45, 21.7), (55, 53.7), (65, 74.3),
                      (85, 137.8), (95, 141.9), (105, 142.7), (115, 144.4))
 ELBOW_AGREE_DEG = 35.0    # depth within this of the calibrated skeleton is trusted...
 ELBOW_DEPTH_WEIGHT = 0.75  # ...and weighted this much: it was the most accurate source
-ELBOW_OFFSET_DECAY = 0.95  # per frame without depth (~1 s to fade at 20 fps)
+ELBOW_OFFSET_DECAY = 0.95  # per FRAME_S without depth (~1.3 s to fade to a third)
+
+
+def per_frame(weight, dt):
+    """A filter weight given per FRAME_S, for a frame that came dt seconds after the last."""
+    return 1 - (1 - weight) ** (max(0.0, dt) / FRAME_S)
 
 
 def calibrated_elbow(skeleton_deg):
@@ -310,34 +323,35 @@ class BaseHeading:
     def reset(self):
         """New operator: forget the alignment."""
         self.shift, self.offset = None, 0.0   # output - depth, output - skeleton
-        self.locked, self.last, self.lost = False, None, 0
-        self.pending, self.gaps = [], []
+        self.locked, self.last, self.lost = False, None, 0.0   # lost: seconds without depth
+        self.pending, self.pending_s, self.gaps = [], 0.0, []
 
-    def __call__(self, skeleton, depth):
+    def __call__(self, skeleton, depth, dt=FRAME_S):
         """(heading, source); (None, None) without a skeleton heading."""
         if skeleton is None or (depth is not None and abs(wrap(depth - skeleton)) > BASE_DISAGREE_DEG):
             depth = None
         if depth is not None and self.locked and abs(wrap(depth - self.last)) > BASE_SPIKE_DEG:
             depth = None  # a spike must neither move the base nor teach the offset
         if depth is None:
-            self.lost += 1
+            self.lost += dt
             self.pending = []
-            if self.lost > CONTINUITY_HOLD_FRAMES:
+            if self.lost > CONTINUITY_HOLD_S:
                 self.locked, self.gaps = False, []
             return (None, None) if skeleton is None else (wrap(skeleton + self.offset), "world")
         if not self.locked:
             if self.pending and abs(wrap(depth - self.pending[-1][0])) > BASE_CONFIRM_DEG:
                 self.pending = []
+            self.pending_s = self.pending_s + dt if self.pending else 0.0
             self.pending.append((depth, wrap(depth - skeleton)))
-            if len(self.pending) < BASE_CONFIRM_FRAMES:
+            if len(self.pending) < BASE_CONFIRM_FRAMES or self.pending_s < BASE_CONFIRM_S:
                 return wrap(skeleton + self.offset), "world"
             if self.shift is None:
                 self.shift = wrap(self.offset - self._median([g for _, g in self.pending]))
             self.locked, self.pending = True, []
-        self.last, self.lost = depth, 0
+        self.last, self.lost = depth, 0.0
         value = wrap(depth + self.shift)
         self.gaps = (self.gaps + [wrap(value - skeleton)])[-5:]
-        self.offset = wrap(self.offset + .3 * wrap(self._median(self.gaps) - self.offset))
+        self.offset = wrap(self.offset + per_frame(.3, dt) * wrap(self._median(self.gaps) - self.offset))
         return value, "fused"
 
     @staticmethod
@@ -356,24 +370,26 @@ class Fusion:
 
     def __init__(self, base_depth=True):
         self.base = BaseHeading() if base_depth else None
-        self.diffs = {n: [] for n in FUSED}
+        self.diffs = {n: [] for n in FUSED}   # (time, depth - skeleton)
+        self.time = 0.0
         self.elbow_offset = 0.0
         self.previous_depth = None
         self.previous_elbow = None
 
     def bias(self, n):
-        d = sorted(self.diffs[n])
+        d = sorted(v for _, v in self.diffs[n])
         return d[len(d) // 2] if len(d) >= 5 else 0.0
 
-    def __call__(self, world, depth, *, checked_depth=None):
+    def __call__(self, world, depth, *, checked_depth=None, dt=FRAME_S):
+        self.time += dt
         if world is None:
             self.previous_depth = self.previous_elbow = None
             if self.base is not None:
-                self.base(None, None)
+                self.base(None, None, dt)
             return None, {}
         fused, source = dict(world), {}
         if self.base is not None:
-            fused["base"], src = self.base(world.get("base"), depth.get("base"))
+            fused["base"], src = self.base(world.get("base"), depth.get("base"), dt)
             if src is not None:
                 source["base"] = src
         if world.get("elbow") is not None:
@@ -383,10 +399,10 @@ class Fusion:
                 fused["elbow"] = ELBOW_DEPTH_WEIGHT * d + (1 - ELBOW_DEPTH_WEIGHT) * mapped
                 source["elbow"] = "fused"
                 # Remember how far depth sits from the mapped skeleton right now...
-                self.elbow_offset += 0.3 * ((fused["elbow"] - mapped) - self.elbow_offset)
+                self.elbow_offset += per_frame(0.3, dt) * ((fused["elbow"] - mapped) - self.elbow_offset)
             else:
                 # ...so that losing depth does not snap the angle back (it decays instead).
-                self.elbow_offset *= ELBOW_OFFSET_DECAY
+                self.elbow_offset *= ELBOW_OFFSET_DECAY ** (dt / FRAME_S)
                 fused["elbow"], source["elbow"] = mapped + self.elbow_offset, "world"
             # The calibration table can amplify a modest Pose change into a
             # large bend. Keep an already consistent depth track only when
@@ -415,7 +431,10 @@ class Fusion:
             if abs(corrected - w) <= AGREE_DEG:
                 fused[n], source[n] = (w + corrected) / 2, "fused"
             if abs(d - w) <= 60:  # ignore wild depth (holes, edges) when learning the bias
-                self.diffs[n] = (self.diffs[n] + [d - w])[-BIAS_WINDOW:]
+                diffs = self.diffs[n]
+                diffs.append((self.time, d - w))
+                while len(diffs) > BIAS_WINDOW and self.time - diffs[1][0] >= BIAS_WINDOW_S:
+                    diffs.pop(0)
         return fused, source
 
 
@@ -428,10 +447,10 @@ def fuse(world, depth):
 # on the 2026-12-21 21:38 bench run the elbow switched 127 times in ~2 min of LIVE, with a
 # median jump of 19 deg at a switch versus 3 deg otherwise, and 74 of the 97 fallback runs
 # lasted 1-3 frames (depth missing for a moment, not a real change of source).
-CONTINUITY_HOLD_FRAMES = 3       # keep the last depth-based angle through a gap this long
+CONTINUITY_HOLD_S = .22          # keep the last depth-based angle through a gap this long
 CONTINUITY_WINDOW_S = .35        # ...as long as the previous output is this recent
 CONTINUED = ("base",) + FUSED
-CONTINUITY_STEP = dict(base=10.0, shoulder=6.0, elbow=10.0)  # max change per frame while crossing over
+CONTINUITY_SPEED = dict(base=150.0, shoulder=90.0, elbow=150.0)  # max deg/s while crossing over
 CONTINUITY_SPIKE = dict(base=BASE_SPIKE_DEG, shoulder=30.0, elbow=35.0)  # a one-frame depth jump this big is a gap
 
 
@@ -443,7 +462,7 @@ class Continuity:
     switch between them moved the robot by that difference in one frame. `self.mode`
     reports per joint: "held" = last depth-based angle kept through a short gap (source
     becomes "held": no new measurement), "blend" = moving from the previous output towards
-    the new source at CONTINUITY_STEP per frame (source keeps the measurement's label, so
+    the new source at CONTINUITY_SPEED (source keeps the measurement's label, so
     source-specific checks such as the elbow depth guard still apply).
     Only used while LIVE: calibration, resume and joint zeroing see fresh measurements.
     """
@@ -452,7 +471,7 @@ class Continuity:
         self.reset()
 
     def reset(self):
-        self.state = {n: dict(value=None, kind=None, t=None, held=0, blending=False) for n in CONTINUED}
+        self.state = {n: dict(value=None, kind=None, t=None, held=0.0, blending=False) for n in CONTINUED}
         self.mode = {}
 
     def __call__(self, angles, source, now):
@@ -467,27 +486,29 @@ class Continuity:
                 continue  # missing (downstream holds; the window runs out) or not fused
             recent = st["t"] is not None and 0 <= now - st["t"] <= CONTINUITY_WINDOW_S
             if not recent:
-                st.update(held=0, blending=False)
+                st.update(held=0.0, blending=False)
+            # Frames without this angle do not use up the hold.
+            step_s = min(now - st["t"], FRAME_S) if recent else 0.0
             if n == "base" and st["value"] is not None:
                 v = angles[n] = st["value"] + wrap(v - st["value"])  # no +-180 flip
             kind = "depth" if s in ("fused", "depth_consensus") else "skeleton"
             spike = (kind == "depth" and recent and st["kind"] == "depth"
                      and abs(v - st["value"]) > CONTINUITY_SPIKE[n])
             if (recent and st["kind"] == "depth" and (kind == "skeleton" or spike)
-                    and st["held"] < CONTINUITY_HOLD_FRAMES):
+                    and st["held"] + step_s <= CONTINUITY_HOLD_S):
                 angles[n], source[n] = st["value"], "held"
                 self.mode[n] = "held"
-                st.update(held=st["held"] + 1, t=now)
+                st.update(held=st["held"] + step_s, t=now)
                 continue
             if recent and st["kind"] is not None and kind != st["kind"]:
                 st["blending"] = True
             if recent and (st["blending"] or spike):
-                step = CONTINUITY_STEP[n]
+                step = CONTINUITY_SPEED[n] * step_s
                 out = st["value"] + max(-step, min(step, v - st["value"]))
                 st["blending"] = abs(v - out) > .5
                 angles[n] = out
                 self.mode[n] = "blend"
-            st.update(value=angles[n], kind=kind, t=now, held=0)
+            st.update(value=angles[n], kind=kind, t=now, held=0.0)
         return angles, source
 
 
@@ -495,7 +516,7 @@ class AngleFilter:
     """Median-of-3, then a frame-to-frame jump check, then smoothing.
 
     A sample that jumps more than JUMP_DEG from the previous accepted one is held back;
-    if the next sample confirms it (within CONFIRM_DEG) the move is real and is accepted,
+    if the samples of the next CONFIRM_S confirm it (within CONFIRM_DEG) the move is real and is accepted,
     otherwise it was a one-frame glitch and is dropped. Fast but continuous moves, which
     change a few tens of degrees per frame at most, pass. Yaw is kept unwrapped.
     """
@@ -506,6 +527,7 @@ class AngleFilter:
 
     def reset(self, value=None):
         self.value, self.recent, self.last, self.suspect = value, [], value, None
+        self.suspect_s = 0.0      # how long the suspect has been confirmed
 
     def diff(self, a, b):
         return wrap(a - b) if self.circular else a - b
@@ -519,7 +541,7 @@ class AngleFilter:
         window = (self.recent + [unwrapped])[-3:]
         return unwrapped, sorted(window)[len(window) // 2]
 
-    def check(self, sample):
+    def check(self, sample, dt=FRAME_S):
         """Verdict for sample without changing state: 'ok', 'outlier' or 'missing'."""
         if sample is None:
             return "missing"
@@ -528,23 +550,27 @@ class AngleFilter:
         _, candidate = self._candidate(sample)
         if abs(candidate - self.last) <= JUMP_DEG:
             return "ok"
-        if self.suspect is not None and abs(candidate - self.suspect) <= CONFIRM_DEG:
+        if self._confirms(candidate) and self.suspect_s + dt >= CONFIRM_S:
             return "ok"
         return "outlier"
 
-    def update(self, sample):
-        verdict = self.check(sample)
+    def _confirms(self, candidate):
+        return self.suspect is not None and abs(candidate - self.suspect) <= CONFIRM_DEG
+
+    def update(self, sample, dt=FRAME_S):
+        verdict = self.check(sample, dt)
         if sample is None:
             self.recent, self.suspect = [], None
             return verdict
         unwrapped, candidate = self._candidate(sample)
         if verdict == "outlier":
+            self.suspect_s = self.suspect_s + dt if self._confirms(candidate) else 0.0
             self.suspect = candidate
             return verdict
         self.recent = (self.recent + [unwrapped])[-3:]
         self.suspect = None
         self.last = candidate
-        self.value = candidate if self.value is None else self.value + SMOOTHING * (candidate - self.value)
+        self.value = candidate if self.value is None else self.value + per_frame(SMOOTHING, dt) * (candidate - self.value)
         return verdict
 
 
@@ -1164,6 +1190,7 @@ class MirrorControl:
             return
         self.last_number = number
         gap = self.last_frame is not None and not 0 < captured - self.last_frame <= MAX_GAP
+        dt = FRAME_S if gap or self.last_frame is None else min(captured - self.last_frame, FRAME_S)
         self.last_frame = captured
         fresh = not gap and self.clock() - captured <= MAX_GAP
 
@@ -1199,7 +1226,7 @@ class MirrorControl:
                         self.shadow_elbow = round((mapped + camera) / 2, 2)
         in_range = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
         usable = depth if in_range else {k: v for k, v in depth.items() if k != "base"}
-        raw, self.source = self.fusion(skeleton, usable, checked_depth=checked_depth)
+        raw, self.source = self.fusion(skeleton, usable, checked_depth=checked_depth, dt=dt)
         # Keep skeleton.base in the camera frame for offline comparison. Correct
         # before collecting the neutral window, using the same frame as arm_heading.
         self.torso = None
@@ -1270,11 +1297,11 @@ class MirrorControl:
                     self.joint_good[n] = captured
                     fresh_joints.add(n)
                     continue
-                verdict = self.filters[n].check(raw[n])
+                verdict = self.filters[n].check(raw[n], dt)
                 if n in self.used:
                     verdicts[n] = verdict
                 if verdict != "ok":
-                    self.filters[n].update(raw[n])  # remembered as a suspect; joint holds
+                    self.filters[n].update(raw[n], dt)  # remembered as a suspect; joint holds
                     continue
                 lost = self.interrupted.pop(n, None)
                 elapsed = captured - self.joint_good.get(n, captured)
@@ -1294,7 +1321,7 @@ class MirrorControl:
                         # returning joint, without discarding valid tracking frames.
                         self.returned_at[n] = captured
                     previous = self.filters[n].value
-                    self.filters[n].update(raw[n])
+                    self.filters[n].update(raw[n], dt)
                     if self.depth_guard and n == "elbow" and self.source.get(n) == "fused":
                         self.filters[n].value = damp_elbow(
                             previous, self.filters[n].value, elapsed, self.depth_status)
