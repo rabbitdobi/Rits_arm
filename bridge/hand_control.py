@@ -48,6 +48,8 @@ SMOOTHING = 0.4       # 0-1, smaller = smoother but slower
 # If the robot wrist turns the wrong way, change this to True.
 WRIST_REVERSE = False
 WRIST_CENTER_DEFAULT = 180.0
+# The Arduino uses the wrist value directly as the servo angle, so the safe range is applied here.
+WRIST_SERVO_MIN, WRIST_SERVO_MAX = 45, 135
 
 VINCENT_PANEL_HEIGHT = 190  # height of Vincent's info panel (top-left); our panel goes below it
 
@@ -109,6 +111,12 @@ def open_serial(port, baud):
     time.sleep(2)
     ser.reset_input_buffer()
     return ser
+
+
+def wrist_servo(command):
+    """Convert the 0-180 wrist command to a servo angle inside the safe range."""
+    command = max(0, min(180, int(round(command))))
+    return WRIST_SERVO_MIN + command * (WRIST_SERVO_MAX - WRIST_SERVO_MIN) // 180
 
 
 def draw_hand_panel(cv2, np, image, angles, wrist, calibrated, status, top):
@@ -221,7 +229,7 @@ def run(args):
             sent = False
             if smooth is not None and now - last_send >= SEND_INTERVAL:
                 if ser is not None:
-                    values = smooth + ([wrist] if wrist is not None else [])
+                    values = smooth + ([wrist_servo(wrist)] if wrist is not None else [])
                     command = ",".join(str(int(round(a))) for a in values)
                     ser.write((command + "\n").encode())
                     ser.reset_input_buffer()  # ignore the Arduino's replies
