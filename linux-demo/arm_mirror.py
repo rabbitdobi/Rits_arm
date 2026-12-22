@@ -80,6 +80,13 @@ STALL_MOVED = int(1.5 * 4096 / 360)   # moving less than this in STALL_S counts 
 STALL_BACKOFF = int(2 * 4096 / 360)   # once blocked, stay this far off the obstacle
 STALL_LIGHT_COUNTS = int(3 * 4096 / 360)  # a smaller lag counts too if it lasts STALL_LIGHT_S
 STALL_LIGHT_S = 1.0
+# The shoulder lagging UPWARD is its load, not an obstacle: with the uHand on the arm it settles
+# 25-50 counts below its goal (~16 mA per count). Runs of 12-21 and 12-22: all 8 upward
+# "obstacles" were this; each lowered the ceiling for the rest of the run and one ended it.
+# So an upward lag never lowers the ceiling. Only the push is limited, until the operator
+# lowers the arm or the motor gets higher.
+LIFT_STRAIN_MA = 700      # above the ~500 mA of a normal hold with the hand on
+LIFT_STRAIN_S = 5.0       # this long over it: ease off to a normal holding push
 STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
 SHOULDER_DOWN_DEG = 15.0  # optional max shoulder travel downward from the start (--shoulder-down-deg)
 # The upper arm meets the board at ID 002 ~817-825 counts (bench 2026-12-16 and 12-18). The
@@ -603,6 +610,8 @@ class MirrorControl:
         # STALL_COUNTS: scale the threshold down with them.
         self.stall_counts = min(STALL_COUNTS, int(1.5 * self.max_step))
         self.blocked = {}               # motor -> position where it was found stuck
+        self.lift = None                # shoulder too heavy to go higher: dict(at, cap)
+        self.strain_since = None        # shoulder pushing up over LIFT_STRAIN_MA since then
         self.fault = None               # latched: a new lock is required after a limit conflict
         self.tracking = "WAIT"          # per-frame evidence, separate from the engagement state
         self.telemetry = None
@@ -686,7 +695,7 @@ class MirrorControl:
                      operator_z=None if distance is None else round(distance, 3), verdict=verdicts,
                      filtered={n: (None if f.value is None else round(f.value, 2)) for n, f in self.filters.items()},
                      goal=self.goal, target=target, sent=sent, present=self.present,
-                     blocked=self.blocked or None, tracking=self.tracking,
+                     blocked=self.blocked or None, lift=self.lift, tracking=self.tracking,
                      telemetry=self.telemetry, fault=self.fault, stall_check_t=self.stall_check_t,
                      blocked_bounds={m: self._bounds(m) for m in self.blocked})
         if self.torso_compensation:
@@ -756,6 +765,7 @@ class MirrorControl:
         self.base_steady_since, self.base_prev = None, None
         self.joining = {}
         self.stall = {}
+        self.strain_since = None  # self.lift stays: a pause does not make the arm lighter
         self.recovery = ElbowRecovery()
         self.interrupted.clear()
         self.returned_at.clear()
@@ -783,6 +793,7 @@ class MirrorControl:
         Two tiers: a lag over stall_counts for STALL_S, or over STALL_LIGHT_COUNTS for
         STALL_LIGHT_S. Lag can indicate either contact or load. Back off and
         cap that direction, or latch a stop if the retreat has no valid range.
+        The shoulder pushing upward is handled by _check_lift instead.
         """
         for m in self.joints:
             gap = self.goal[m] - self.present[m]
@@ -793,6 +804,13 @@ class MirrorControl:
                     and now - self.resent.get(m, float("-inf")) >= STALL_RESEND_S):
                 self.bus.send_pose(dict(self.goal))
                 self.resent[m] = now
+            if m == 2:
+                if gap > 0:
+                    self._check_lift(gap, now)
+                    if self.fault:
+                        return
+                    continue
+                self.strain_since = None
             if abs(gap) <= STALL_LIGHT_COUNTS:
                 self.stall.pop(m, None)
                 continue
@@ -808,6 +826,69 @@ class MirrorControl:
             if self.fault:
                 return
 
+    def _check_lift(self, gap, now):
+        """Limit how hard the shoulder pushes upward, without calling its load an obstacle."""
+        here = self.present[2]
+        if self.lift is not None and here > self.lift["at"] + STALL_MOVED:
+            self.lift = None  # it got higher after all (e.g. the elbow folded in)
+        if self.lift is not None and now - self.resent.get(2, float("-inf")) >= STALL_RESEND_S:
+            # Goal writes are not acknowledged: a lost one would leave the harder push active.
+            self.bus.send_pose(dict(self.goal))
+            self.resent[2] = now
+        # Pushing hard for long heats the motor, moving or not. A high current at a small lag can
+        # mean a lost goal write, so easing off also sends the goal again.
+        current = ((self.telemetry or {}).get(2) or {}).get("current_ma")
+        if gap <= STALL_LIGHT_COUNTS if current is None else abs(current) < LIFT_STRAIN_MA:
+            self.strain_since = None
+        elif self.strain_since is None:
+            self.strain_since = now
+        elif now - self.strain_since >= LIFT_STRAIN_S:
+            self._cap_lift(here, STALL_LIGHT_COUNTS, now)
+            return
+        lead = max(STALL_LIGHT_COUNTS, self.stall_counts)
+        since = self.stall.get(2)
+        if gap <= lead:
+            self.stall.pop(2, None)
+        elif since is None or since[2] != 1 or abs(here - since[1]) > STALL_MOVED:
+            self.stall[2] = (now, here, 1)
+        elif now - since[0] >= STALL_S:
+            self._cap_lift(here, lead, now)
+
+    def _cap_lift(self, here, lead, now):
+        """Keep the shoulder's goal at most `lead` counts above where it is."""
+        cap = here + lead
+        low, _ = self._bounds(2)
+        if cap < low:
+            # Stuck well below its lowest allowed goal: easing off would need a goal below the
+            # board line, so stop for good (G and R do not clear it).
+            self._conflict(2, low, cap)
+            return
+        self.lift = dict(at=here, cap=cap)
+        self.stall.pop(2, None)
+        self.strain_since = None
+        pose = dict(self.goal)
+        pose[2] = max(self.limits[2][0], min(self.limits[2][1], min(pose[2], cap)))
+        self.bus.send_pose(pose)
+        self.goal = pose
+        self.resent[2] = now
+
+    def _conflict(self, m, low, high):
+        """No goal both allowed and safe: hold every axis at its reading and latch a stop."""
+        here = self.present[m]
+        self.fault = dict(motor=m, measured=here, previous_goal=self.goal[m],
+                          proposed_low=low, proposed_high=high)
+        self.blocked[m] = here
+        self._set("STOPPED", f"ID {m:03} travel conflict")
+        self.note = f"STOPPED | {self.reason}. Check load and travel before restarting."
+        self.stall.clear()
+        pose = {j: max(self.limits[j][0], min(self.limits[j][1], v))
+                for j, v in self.present.items()}
+        self.bus.send_pose(pose)
+        self.goal = pose
+        verify = getattr(self.bus, "verify_hold", None)
+        if verify is not None:
+            verify(pose)
+
     def _retreat(self, m, now):
         """Apply an observed stall, independent of the timer that detected it."""
         gap = self.goal[m] - self.present[m]
@@ -820,19 +901,7 @@ class MirrorControl:
         if low >= high:
             # No room to retreat. Do not push through the board or discard
             # a previously detected obstacle. Hold all axes at the reading.
-            self.fault = dict(motor=m, measured=here, previous_goal=self.goal[m],
-                              proposed_low=low, proposed_high=high)
-            self.blocked[m] = here
-            self._set("STOPPED", f"ID {m:03} travel conflict")
-            self.note = f"STOPPED | {self.reason}. Check load and travel before restarting."
-            self.stall.clear()
-            pose = {j: max(self.limits[j][0], min(self.limits[j][1], v))
-                    for j, v in self.present.items()}
-            self.bus.send_pose(pose)
-            self.goal = pose
-            verify = getattr(self.bus, "verify_hold", None)
-            if verify is not None:
-                verify(pose)
+            self._conflict(m, low, high)
             return
         if gap < 0:
             self.floor[m] = max(self.floor[m], here + STALL_BACKOFF)
@@ -1202,6 +1271,11 @@ class MirrorControl:
                     self._status(raw, False, captured)
                     self._record(captured, raw, verdicts, target, None, skeleton, depth, distance)
                     return
+                if self.lift is not None:
+                    if "shoulder" in fresh_joints and target[2] <= self.lift["at"]:
+                        self.lift = None  # the operator came down: follow freely again
+                    else:
+                        step[2] = min(step[2], self.lift["cap"])
                 # The motor-lead clamp follows a motor that sagged or was pushed: never let it
                 # carry a goal below the board line or past a found obstacle.
                 step = {m: max(self.floor[m], min(self.ceiling[m], v)) for m, v in step.items()}
@@ -1235,6 +1309,7 @@ class MirrorControl:
             hold = (" (matching your pose)" if self.resync and self.reason == "engaged"
                     else " (catching up)" if self.resync else ("" if tracked else " (holding)"))
             blocked = "".join(f" ID{m:03} blocked" for m in sorted(self.blocked))
+            blocked += " ID002 heavy" if self.lift else ""
             if self.recover_elbow and self.recovered is not None:
                 src = f"elbow estimate {self.recovered:.0f}"
             self.status = f"{self.tracking} {' '.join(parts)} deg [{src}]{hold}{blocked} | S stop, Q exit"

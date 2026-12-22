@@ -620,6 +620,7 @@ def run(args, live=None):
                   file=sys.stderr)
         print(f"Stop reason: {stop_reason} (normal recording end).", file=sys.stderr)
         print(f"Saved {frame_index} frames to {output.resolve()}", file=sys.stderr)
+        return stop_reason
 
 
 def main():

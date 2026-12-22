@@ -14,25 +14,25 @@ class StallTests(unittest.TestCase):
     def test_failed_hold_readback_preserves_fault_sample(self):
         r = Rig(joints=(2,), range_deg=120, speed_deg=150).run([world()] * 18)
         r.c.home[2] = 934
-        r.c.goal[2] = 906
-        r.state[2] = 847
-        r.c.stall[2] = (r.t - 1.1, 847, 1)
+        r.c.goal[2] = 850       # the lowest allowed goal, and the shoulder is stuck far below it
+        r.state[2] = 760
+        r.c.stall[2] = (r.t - 1.1, 760, 1)
         r.bus.telemetry = {2: dict(current_ma=269, voltage_v=12, temperature_c=28)}
         r.bus.verify_hold.side_effect = x.DemoError("readback failed")
         with self.assertRaises(x.DemoError):
             r.run([world()])
         row = json.loads(r.lines[-1])
         self.assertEqual(row["telemetry"]["2"]["current_ma"], 269)
-        self.assertEqual(row["fault"]["proposed_high"], 825)
+        self.assertEqual(row["fault"]["proposed_high"], 828)
         self.assertEqual(row["tracking"], "STOPPED")
         self.assertEqual(row["stall_check_t"], r.t)
 
     def test_conflict_stops_before_next_target_and_hand_send(self):
         r = Rig(joints=(2,), range_deg=120, speed_deg=150).run([world()] * 18)
         r.c.home[2] = 934
-        r.c.goal[2] = 906
-        r.state[2] = 847
-        r.c.stall[2] = (r.t - 1.1, 847, 1)
+        r.c.goal[2] = 850       # the lowest allowed goal, and the shoulder is stuck far below it
+        r.state[2] = 760
+        r.c.stall[2] = (r.t - 1.1, 760, 1)
         r.bus.send_pose.reset_mock()
         port = FakePort()
         live = MirrorWithHand(r.c, HandLink(port))
@@ -43,32 +43,95 @@ class StallTests(unittest.TestCase):
         r.bus.verify_hold.assert_called_once_with(r.state)
         self.assertIsNone(json.loads(r.lines[-1])["target"])
 
-    def test_second_upward_stall_near_board_stops_and_latches(self):
-        for top, bottom in [(928, 847), (917, 848)]:
-            with self.subTest(position=bottom):
-                r = Rig(joints=(2,), range_deg=120, speed_deg=150)
-                c = r.c
-                r.run([world()] * 15)
-                c.home[2] = 934
-                for measured, target in [(top, top + 70), (bottom, top - 22)]:
-                    c.goal[2] = target
-                    r.state[2] = measured
-                    c.present = dict(r.state)
-                    c._check_stall(r.t)
-                    r.t += 1.1
-                    c._check_stall(r.t)
-                    r.t += .1
-                self.assertEqual(c.state, "STOPPED")
-                self.assertEqual(c.goal[2], bottom)
-                self.assertEqual((c.floor[2], c.ceiling[2]), (850, top - 22))
-                self.assertEqual(c.fault["proposed_high"], bottom - 22)
-                r.bus.send_pose.reset_mock()
-                for key in "gRGS":
-                    c.frame(world(), ord(key), r.t, r.t)
-                    r.t += .1
-                self.assertEqual(c.state, "STOPPED")
-                r.bus.send_pose.assert_not_called()
-                self.assertEqual(json.loads(r.lines[-1])["fault"]["motor"], 2)
+    def shoulder(self, goal, present, ma=580):
+        """LIVE rig whose shoulder is stuck at `present` while the operator asks for `goal`."""
+        r = Rig(joints=(2,), range_deg=120, speed_deg=150).run([world()] * 18)
+        c = r.c
+        self.assertEqual(c.state, "LIVE")
+        r.state[2], c.goal[2], c.home[2], c.start[2] = present, goal, 1051, goal
+        r.bus.send_pose.side_effect = lambda pose: r.state.update({k: v for k, v in pose.items() if k != 2})
+        r.bus.telemetry = {2: dict(current_ma=ma, voltage_v=11.5, temperature_c=30)}
+        return r
+
+    def test_heavy_shoulder_is_not_an_obstacle(self):
+        # 12-22 19:07 run: lag 56 lowered the ceiling to 877, then lag 35 latched a stop.
+        for goal, present in ((955, 899), (877, 842), (906, 847)):
+            with self.subTest(present=present):
+                r = self.shoulder(goal, present)
+                r.run([world()] * 60)
+                self.assertEqual((r.c.state, r.c.goal[2]), ("LIVE", goal))
+                self.assertEqual((r.c.blocked, r.c.fault, r.c.lift), ({}, None, None))
+                self.assertGreater(r.c.ceiling[2], 4095)
+
+    def test_large_upward_lag_is_capped_and_released(self):
+        r = self.shoulder(1100, 900)
+        r.run([world()] * 12)
+        self.assertEqual(r.c.lift, dict(at=900, cap=968))
+        self.assertEqual(r.c.goal[2], 968)       # no more push than this
+        r.run([world()] * 30)
+        self.assertEqual((r.c.state, r.c.goal[2]), ("LIVE", 968))
+        self.assertEqual(json.loads(r.lines[-1])["lift"]["cap"], 968)
+        r.c.start[2] = 890                       # the operator lowers the arm: free again
+        r.run([world()] * 5)
+        self.assertIsNone(r.c.lift)
+        r.c.start[2] = 940                       # and may go up again
+        r.run([world()] * 5)
+        self.assertEqual(r.c.goal[2], 940)
+
+    def test_cap_ends_when_the_shoulder_gets_higher(self):
+        r = self.shoulder(1100, 900)
+        r.run([world()] * 12)
+        r.state[2] = 930                         # e.g. the elbow folded in
+        r.run([world()] * 3)
+        self.assertIsNone(r.c.lift)
+        self.assertGreater(r.c.goal[2], 968)
+
+    def test_long_strain_eases_off(self):
+        for ma in (900, None):
+            with self.subTest(ma=ma):
+                r = self.shoulder(955, 899, ma)
+                if ma is None:
+                    r.bus.telemetry = None
+                r.run([world()] * 60)            # 4.2 s: a hard lift may take this long
+                self.assertEqual(r.c.goal[2], 955)
+                r.run([world()] * 20)
+                self.assertEqual((r.c.state, r.c.goal[2]), ("LIVE", 899 + 34))
+
+    def test_lost_ease_off_is_sent_again(self):
+        r = self.shoulder(955, 899, 900)
+        r.run([world()] * 80)
+        r.bus.send_pose.reset_mock()
+        r.run([world()] * 80)                    # still pushing hard: the write never arrived
+        r.bus.send_pose.assert_called()
+        self.assertEqual(r.c.goal[2], 933)
+
+    def test_cap_survives_a_pause_and_lost_cap_is_resent(self):
+        r = self.shoulder(1100, 900, 650)
+        r.run([world()] * 12)
+        r.bus.send_pose.reset_mock()
+        r.run([world()] * 20)                    # 1.4 s at the cap
+        self.assertGreaterEqual(r.bus.send_pose.call_count, 2)
+        r.run([{}] * 20)                         # out of view: WAIT
+        self.assertEqual(r.c.state, "WAIT")
+        r.bus.send_pose.reset_mock()
+        r.run([world()] * 40)
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertLessEqual(max(x.args[0][2] for x in r.bus.send_pose.call_args_list), 968)
+
+    def test_board_contact_still_backs_off(self):
+        r = self.shoulder(860, 930)              # pushing down against something at 930
+        r.c.start[2] = 860
+        r.run([world()] * 20)
+        self.assertEqual(r.c.blocked, {2: 930})
+        self.assertEqual(r.c.floor[2], 952)
+
+    def test_stuck_below_the_board_line_latches(self):
+        r = self.shoulder(850, 760)
+        r.run([world()] * 12)
+        self.assertEqual((r.c.state, r.c.fault["motor"]), ("STOPPED", 2))
+        for key in "gRGS":
+            r.c.frame(world(), ord(key), r.t, r.t)
+        self.assertEqual(r.c.state, "STOPPED")
 
     def test_range_exhaustion_on_lower_obstacle(self):
         r = Rig(joints=(3,), range_deg=5, speed_deg=150)

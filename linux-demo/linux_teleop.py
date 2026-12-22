@@ -516,9 +516,22 @@ def run_mirror(bus, limits, args, stack):
         # where they are instead of finishing a queued move.
         try:
             live._hold_here()
+            bus.verify_hold(live.goal)  # goal writes are not acknowledged: read them back
+            end["hold"] = "confirmed"
         except Exception as exc:  # noqa: BLE001
-            print(f"Could not send a hold command on exit: {exc}", file=sys.stderr)
+            end["hold"] = f"NOT CONFIRMED: {exc}"
+            print(f"Could not confirm the hold command on exit: {exc}", file=sys.stderr)
+    # Registered first, so it runs after the motor hold. "running" stays in the file if the
+    # program was killed or the computer lost power.
+    end_path = out_dir / f"mirror-{stamp}.end.json"
+    end = dict(reason="running")
+
+    def save_end():
+        write_end(end_path, **end)
+        print(f"Run ended: {end}", file=sys.stderr)
+    stack.callback(save_end)
     stack.callback(hold_on_exit)
+    write_end(end_path, **end)
 
     live = MirrorControl(bus, limits, args.joints, args.signs, args.gains, args.range_deg,
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
@@ -556,11 +569,32 @@ def run_mirror(bus, limits, args, stack):
         video = out_dir / f"mirror-{stamp}.mp4"
         vision += ["--record", str(video)]
         print(f"Video: {video}")
-    run(parse_args(vision), live=controller)
+    run_logged(lambda: run(parse_args(vision), live=controller), live, end)
     if hand_port is not None:
         print(f"Hand packets sent: {hand.sent}")
     print(f"Mirror log saved: {log_path}. Upload with ./demo.sh upload")
     return 0
+
+
+def write_end(path, **entry):
+    """Why the run ended, next to its log (./demo.sh upload sends it). Never raises."""
+    try:
+        path.write_text(json.dumps(entry, default=str) + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        print(f"Could not save the end reason: {exc}", file=sys.stderr)
+
+
+def run_logged(call, live, end):
+    """Run the camera loop and note in `end` how it finished; errors still propagate."""
+    started = time.monotonic()
+    try:
+        end["reason"] = call() or "unknown"
+    except BaseException as exc:  # Ctrl+C too
+        end.update(reason="error", error=f"{type(exc).__name__}: {exc}")
+        raise
+    finally:
+        end.update(after_s=round(time.monotonic() - started, 1), state=live.state, state_reason=live.reason,
+                   goal=live.goal, present=live.present, telemetry=live.telemetry, fault=live.fault)
 
 
 def report_hold(bus, dev):

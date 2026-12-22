@@ -24,7 +24,7 @@ from mirror_view import render_mirror
 
 PLAIN = ("state", "reason", "fault", "view_issue", "not_before", "last_frame", "view_distance")
 COPIED = ("joints", "view_verdicts", "catching_up", "limits", "absolute", "home", "ranges",
-          "floor", "ceiling", "goal", "present", "blocked")
+          "floor", "ceiling", "goal", "present", "blocked", "lift")
 
 
 def snapshot(live):
