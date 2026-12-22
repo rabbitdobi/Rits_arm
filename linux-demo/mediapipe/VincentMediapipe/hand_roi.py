@@ -10,8 +10,14 @@ Fallback: while the crop finds no right hand (or the pose has no wrist), the who
 frame is scanned every `lost_every` frames; while tracking, one full scan every
 `check_every` frames catches a crop stuck on the wrong hand. Crop and full frame use
 separate detectors because VIDEO mode tracks in each image's own coordinates.
+
+While a hand is tracked, the crop follows the hand of the previous frame, not the pose. So
+start() can run the crop detection in a second thread while the pose model works on the same
+frame; find() then uses the pose to judge the result. The results are the same as one after
+the other. Without a tracked hand the pose must come first, and start() does nothing.
 """
 import math
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -107,7 +113,11 @@ EMPTY = SimpleNamespace(hand_landmarks=[], handedness=[], hand_world_landmarks=[
 class HandFinder:
     """Crop-first right-hand detection with periodic full-frame scans."""
 
-    def __init__(self, crop_detector, full_detector, select, lost_every=5, check_every=30):
+    def __init__(self, crop_detector, full_detector, select, lost_every=5, check_every=30, executor=None):
+        self.executor = executor    # one worker: the crop detector is never used twice at once
+        self.pending = None         # (timestamp, roi, future) started by start()
+        self.crop_ms = None         # time of the last crop detection itself, wherever it ran
+        self.parallel = False       # this frame's crop ran beside the pose model
         self.crop_detector, self.full_detector, self.select = crop_detector, full_detector, select
         self.lost_every, self.check_every = lost_every, check_every
         # Start with a full scan on the first frame.
@@ -126,6 +136,19 @@ class HandFinder:
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
         return detector.detect_for_video(mp_image, ts)
 
+    def _crop_detect(self, image, roi, timestamp_ms):
+        begin = time.perf_counter()
+        raw = self._detect(self.crop_detector, crop(image, roi), timestamp_ms, "last_crop_ts")
+        self.crop_ms = (time.perf_counter() - begin) * 1000
+        return raw
+
+    def start(self, image, timestamp_ms):
+        """Begin this frame's crop detection before the pose is known, if the crop does not need it."""
+        self.pending = None
+        if self.executor is not None and self.last_hand is not None:
+            roi = roi_from_hand(self.last_hand, image.shape[1], image.shape[0])
+            self.pending = (timestamp_ms, roi, self.executor.submit(self._crop_detect, image, roi, timestamp_ms))
+
     def find(self, image, pose, timestamp_ms, mp_full=None):
         """Detection result in full-frame coordinates (possibly empty)."""
         h, w = image.shape[:2]
@@ -138,8 +161,17 @@ class HandFinder:
         self.roi = (roi_from_hand(self.last_hand, w, h) if self.last_hand is not None
                     else roi_from_pose(pose, w, h))
         result = EMPTY
+        pending, self.pending = self.pending, None
+        if pending is None:
+            self.crop_ms = None
+        self.parallel = pending is not None
         if self.roi is not None:
-            raw = self._detect(self.crop_detector, crop(image, self.roi), timestamp_ms, "last_crop_ts")
+            if pending is not None:
+                if pending[:2] != (timestamp_ms, self.roi):
+                    raise RuntimeError("Hand detection was started for another frame")
+                raw = pending[2].result()
+            else:
+                raw = self._crop_detect(image, self.roi, timestamp_ms)
             result = nearest_to_wrist(to_frame(raw, self.roi, w, h), wrist, self.roi, w, h)
         index = self.select(result)
         found = index is not None

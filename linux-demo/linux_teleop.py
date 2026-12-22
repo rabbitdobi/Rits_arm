@@ -256,6 +256,9 @@ def arguments():
     mirror.add_argument("--no-hand-roi", action="store_true",
                         help="With --hand-port: search the whole frame for the hand instead of a zoomed "
                              "crop around the wrist (for comparison)")
+    mirror.add_argument("--no-parallel-hand", action="store_true",
+                        help="With --hand-port: run the hand model after the pose model instead of beside "
+                             "it (to compare speed)")
     mirror.add_argument("--no-wrist", action="store_true",
                         help="With --hand-port: fingers only, the hand's wrist servo stays put")
     mirror.add_argument("--timed-hand", action=argparse.BooleanOptionalAction, default=True,
@@ -612,6 +615,8 @@ def run_mirror(bus, limits, args, stack):
         controller = MirrorWithHand(live, hand)
     if args.log_depth_patches:
         vision.append("--log-depth-patches")
+    if args.no_parallel_hand:
+        vision.append("--no-parallel-hand")
     if args.record_depth:
         vision.append("--record-depth")
     if not args.no_record:

@@ -52,6 +52,9 @@ def parse_args(argv=None):
     parser.add_argument("--hand-roi", action="store_true",
                         help="Find the right hand in a zoomed crop around the pose's right wrist "
                              "(scans the full frame when lost); needs --arm-tracking")
+    parser.add_argument("--parallel-hand", action=argparse.BooleanOptionalAction, default=True,
+                        help="With --hand-roi: run the hand model beside the pose model while a hand "
+                             "is tracked (same results, shorter loop)")
     parser.add_argument("--teleop-config", type=Path, help="Unverified simulation model JSON")
     parser.add_argument("--record-depth", action="store_true",
                         help="Save every aligned D455 depth image (halved to 320x240) in "
@@ -258,8 +261,14 @@ def run(args, live=None):
         if args.hand_roi:
             from hand_roi import HandFinder
             crop_detector = stack.enter_context(mp.tasks.vision.HandLandmarker.create_from_options(options))
+            hand_worker = None
+            if args.parallel_hand:
+                from concurrent.futures import ThreadPoolExecutor
+                # Leaves the stack before the detectors: a running detection ends first.
+                hand_worker = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="hand"))
             hand_finder = HandFinder(crop_detector, detector,
-                                     lambda r: select_right_hand(r, prefer_largest=args.realsense))
+                                     lambda r: select_right_hand(r, prefer_largest=args.realsense),
+                                     executor=hand_worker)
         pose_detector = arm_tracker = None
         if args.arm_tracking:
             from human_arm import HumanArmTracker, select_pose, HUMAN_ARM_FIELDS, write_human_arm_csv, hand_wrists_from_result
@@ -381,7 +390,9 @@ def run(args, live=None):
             laps.lap("convert")
             pose_result = None
             if hand_finder is not None:
-                # Pose first: its right wrist tells the hand model where to zoom in.
+                # A tracked hand is searched beside the pose model. Otherwise pose first: its
+                # right wrist tells the hand model where to zoom in.
+                hand_finder.start(image, timestamp_ms)
                 pose_result = pose_detector.detect_for_video(mp_image, timestamp_ms)
                 pose_index = select_pose(pose_result)
                 laps.lap("pose")
@@ -589,6 +600,10 @@ def run(args, live=None):
                         controller.reset()
             record = laps.record(timestamp_ms, frame_index - 1,
                                  getattr(cap, "read_ms", None) if args.realsense else None)
+            if hand_finder is not None:
+                # "hand" in stages is only the wait after the pose when both ran together.
+                record["hand_model_ms"] = None if hand_finder.crop_ms is None else round(hand_finder.crop_ms, 2)
+                record["hand_parallel"] = hand_finder.parallel
             if dashboard and painter.draw_ms:
                 record["dashboard_ms"] = round(painter.draw_ms[-1], 2)  # in its own thread, not in loop_ms
             timing.add(record)

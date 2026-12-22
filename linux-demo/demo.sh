@@ -60,6 +60,16 @@ case "${1:-help}" in
     camera)
         python "$VISION/main.py" --realsense --no-trails
         ;;
+    speed)
+        # Camera only, no motors, no arm power: loop time with the hand model after the pose
+        # model and beside it.
+        for mode in --no-parallel-hand --parallel-hand; do
+            echo "== $mode: stand 1.2 m away, right hand visible, about 20 s"
+            python "$VISION/main.py" --realsense --headless --no-trails --arm-tracking --right-arm-only \
+                --hand-targets --hand-roi "$mode" --max-frames 250 2>&1 | grep -E "Timing|Right hand found|rror|No |not "
+        done
+        echo "Compare the two 'loop' numbers (median/p90 ms). ./demo.sh upload sends the details."
+        ;;
     reset-camera)
         python - <<'PY'
 import time
@@ -281,6 +291,7 @@ Usage: ./demo.sh <step>
   setup    create .venv and install dependencies (first time only)
   check    read-only XM430 check (no motion)
   probe    D455 color + depth preview
+  speed    measure the camera loop, hand model after vs beside the pose model (no arm needed)
   reset-camera  restart a stuck D455 (no frames), then try probe again
   reboot-motors  reset motor position counts (after "outside 0..4095"; torque turns off)
   fast-usb set the U2D2 USB latency to 1 ms (once per computer; needs password)

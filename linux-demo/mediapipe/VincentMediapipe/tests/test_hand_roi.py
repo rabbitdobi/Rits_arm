@@ -91,6 +91,36 @@ def finder(crop_hits, full_hits, **kw):
 class Finder(unittest.TestCase):
     image = np.zeros((480, 640, 3), np.uint8)
 
+    def test_parallel_start_gives_the_same_results(self):
+        from concurrent.futures import ThreadPoolExecutor
+        hits = [n not in (7, 8, 9, 20) for n in range(200)]      # found, lost, found again
+        plain = finder(lambda n: hits[n], lambda n: n % 2 == 0)
+        with ThreadPoolExecutor(1) as pool:
+            beside = finder(lambda n: hits[n], lambda n: n % 2 == 0, executor=pool)
+            used = 0
+            for i in range(60):
+                body = pose() if i % 11 else None                # the pose is lost now and then
+                expected = plain.find(self.image, body, 1000 + 33 * i, mp_full=object())
+                beside.start(self.image, 1000 + 33 * i)
+                got = beside.find(self.image, body, 1000 + 33 * i, mp_full=object())
+                self.assertEqual((beside.source, beside.roi), (plain.source, plain.roi))
+                self.assertEqual([(p.x, p.y) for h in got.hand_landmarks for p in h],
+                                 [(p.x, p.y) for h in expected.hand_landmarks for p in h])
+                used += beside.parallel
+        self.assertEqual(plain.stats, beside.stats)
+        self.assertGreater(used, 30)
+        self.assertLess(used, 60)
+
+    def test_error_in_the_hand_thread_reaches_the_loop(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(1) as pool:
+            f = finder(lambda n: True, lambda n: True, executor=pool)
+            self.run_frames(f, 2)
+            f.crop_detector.detect_for_video = lambda *a: 1 / 0
+            f.start(self.image, 5000)
+            with self.assertRaises(ZeroDivisionError):
+                f.find(self.image, pose(), 5000, mp_full=object())
+
     def run_frames(self, f, n, pose_fn=lambda i: pose()):
         sources = []
         for i in range(n):
