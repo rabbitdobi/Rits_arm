@@ -49,6 +49,15 @@ WRIST_MAX_FOREARM_ELEV = 65.0  # wrist pitch undefined when the forearm is near 
 AGREE_DEG = 15.0          # depth and skeleton (after bias removal) within this are averaged
 BIAS_WINDOW = 40          # recent depth-minus-skeleton differences used to estimate the bias
 FUSED = ("shoulder", "elbow")
+# Base heading from depth. The skeleton guesses how far the elbow is in front of or behind
+# the shoulder: over 14 bench runs (2026-12-18 and 12-21, 9656 frames) its out-of-plane
+# angle was 16 deg off (median) a reference from image position + bone length, depth 8 deg,
+# and it squeezed the operator's left/right swing into a much smaller range.
+BASE_DEPTH_BONE_M = (0.18, 0.42)  # upper arm measured outside this: a depth edge, not the arm
+BASE_DISAGREE_DEG = 100.0         # depth this far from the skeleton heading is not used
+BASE_SPIKE_DEG = 40.0             # nor a jump this big from the previous depth heading
+BASE_CONFIRM_FRAMES = 3           # after a longer loss, depth counts again once this many...
+BASE_CONFIRM_DEG = 25.0           # ...consecutive readings follow each other this closely
 OPERATOR_Z = (0.7, 2.5)
 OVERLAP_SEGMENT = 0.35    # 2D upper arm or forearm shorter than this x shoulder width: overlapped
 OVERLAP_WRIST = 0.25      # 2D wrist closer to the shoulder than this x shoulder width: overlapped
@@ -57,7 +66,9 @@ RESYNC_DONE_DEG = 4.0
 RESUME_S = 0.25           # resuming: about this long of tracked frames...
 RESUME_FRAMES = 3
 RESUME_DEG = 20.0         # ...that agree within this (no glitch in progress)
-BASE_BAND_DEG = 15.0      # base follows heading changes beyond this band (ignores small drift)
+BASE_BAND_DEG = 5.0       # base follows heading changes beyond this band (ignores small drift)
+BASE_BAND_SKELETON_DEG = 15.0  # ...the noisier skeleton-only heading (--no-base-depth) needs more
+BASE_STEADY_DEG = 15.0    # max heading spread while engaging or joining (STEADY_DEG for the others)
 BASE_SETTLE_S = 0.5       # once the heading is steady this long, the band gap closes slowly
 BASE_SETTLE_DEG_S = 10.0
 # A motor that stays this far from its goal without moving for STALL_S is pushing against
@@ -210,7 +221,10 @@ def operator_distance(frame):
 
 
 def depth_angles(frame):
-    """Shoulder elevation and elbow flexion from D455-measured joint XYZ (camera frame)."""
+    """Base heading, shoulder elevation and elbow flexion from D455 joint XYZ (camera frame).
+
+    The heading needs only shoulder and elbow; the other two also need the wrist.
+    """
     arm = frame.get("human_arm") or {}
     points = (arm.get("stabilized") or arm).get("points") or {}
 
@@ -222,12 +236,19 @@ def depth_angles(frame):
         return values
 
     s, e, w = xyz("Right_Shoulder"), xyz("Right_Elbow"), xyz("Right_Wrist")
-    if s is None or e is None or w is None:
+    if s is None or e is None:
         return {}
-    upper, fore = _sub(e, s), _sub(w, e)
+    out, upper = {}, _sub(e, s)
+    if BASE_DEPTH_BONE_M[0] <= _norm(upper) <= BASE_DEPTH_BONE_M[1]:
+        heading = arm_heading(s, e)
+        if heading is not None:
+            out["base"] = heading
+    if w is None:
+        return out
+    fore = _sub(w, e)
     if not (.1 <= _norm(upper) <= .65 and .1 <= _norm(fore) <= .65):
-        return {}  # implausible bone lengths: a depth edge or hole
-    return dict(shoulder=math.degrees(math.atan2(-upper[1], math.hypot(upper[0], upper[2]))),
+        return out  # implausible bone lengths: a depth edge or hole
+    return dict(out, shoulder=math.degrees(math.atan2(-upper[1], math.hypot(upper[0], upper[2]))),
                 elbow=180.0 - _angle(_sub(s, e), _sub(w, e)))
 
 
@@ -258,6 +279,57 @@ def calibrated_elbow(skeleton_deg):
     return table[-1][1]
 
 
+class BaseHeading:
+    """Upper-arm heading from depth, with the skeleton filling the gaps.
+
+    The base copies *changes* of the heading, so what matters is that switching sources
+    never looks like a move. The first readings after a reset (skeleton) fix the frame;
+    depth is shifted onto it once, when three consecutive readings agree, and keeps that
+    shift. Without depth, the skeleton continues with its latest offset from depth.
+    """
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        """New operator: forget the alignment."""
+        self.shift, self.offset = None, 0.0   # output - depth, output - skeleton
+        self.locked, self.last, self.lost = False, None, 0
+        self.pending, self.gaps = [], []
+
+    def __call__(self, skeleton, depth):
+        """(heading, source); (None, None) without a skeleton heading."""
+        if skeleton is None or (depth is not None and abs(wrap(depth - skeleton)) > BASE_DISAGREE_DEG):
+            depth = None
+        if depth is not None and self.locked and abs(wrap(depth - self.last)) > BASE_SPIKE_DEG:
+            depth = None  # a spike must neither move the base nor teach the offset
+        if depth is None:
+            self.lost += 1
+            self.pending = []
+            if self.lost > CONTINUITY_HOLD_FRAMES:
+                self.locked, self.gaps = False, []
+            return (None, None) if skeleton is None else (wrap(skeleton + self.offset), "world")
+        if not self.locked:
+            if self.pending and abs(wrap(depth - self.pending[-1][0])) > BASE_CONFIRM_DEG:
+                self.pending = []
+            self.pending.append((depth, wrap(depth - skeleton)))
+            if len(self.pending) < BASE_CONFIRM_FRAMES:
+                return wrap(skeleton + self.offset), "world"
+            if self.shift is None:
+                self.shift = wrap(self.offset - self._median([g for _, g in self.pending]))
+            self.locked, self.pending = True, []
+        self.last, self.lost = depth, 0
+        value = wrap(depth + self.shift)
+        self.gaps = (self.gaps + [wrap(value - skeleton)])[-5:]
+        self.offset = wrap(self.offset + .3 * wrap(self._median(self.gaps) - self.offset))
+        return value, "fused"
+
+    @staticmethod
+    def _median(angles):
+        rel = sorted(wrap(a - angles[0]) for a in angles)
+        return wrap(angles[0] + rel[len(rel) // 2])
+
+
 class Fusion:
     """Skeleton angles corrected by D455 depth angles.
 
@@ -266,7 +338,8 @@ class Fusion:
     removing a running median of the difference, and averaged in only when it agrees.
     """
 
-    def __init__(self):
+    def __init__(self, base_depth=True):
+        self.base = BaseHeading() if base_depth else None
         self.diffs = {n: [] for n in FUSED}
         self.elbow_offset = 0.0
         self.previous_depth = None
@@ -279,8 +352,14 @@ class Fusion:
     def __call__(self, world, depth, *, checked_depth=None):
         if world is None:
             self.previous_depth = self.previous_elbow = None
+            if self.base is not None:
+                self.base(None, None)
             return None, {}
         fused, source = dict(world), {}
+        if self.base is not None:
+            fused["base"], src = self.base(world.get("base"), depth.get("base"))
+            if src is not None:
+                source["base"] = src
         if world.get("elbow") is not None:
             mapped = calibrated_elbow(world["elbow"])
             d = depth.get("elbow")
@@ -335,8 +414,9 @@ def fuse(world, depth):
 # lasted 1-3 frames (depth missing for a moment, not a real change of source).
 CONTINUITY_HOLD_FRAMES = 3       # keep the last depth-based angle through a gap this long
 CONTINUITY_WINDOW_S = .35        # ...as long as the previous output is this recent
-CONTINUITY_STEP = dict(shoulder=6.0, elbow=10.0)  # max change per frame while crossing over
-CONTINUITY_SPIKE = dict(shoulder=30.0, elbow=35.0)  # a one-frame depth jump this big is a gap
+CONTINUED = ("base",) + FUSED
+CONTINUITY_STEP = dict(base=10.0, shoulder=6.0, elbow=10.0)  # max change per frame while crossing over
+CONTINUITY_SPIKE = dict(base=BASE_SPIKE_DEG, shoulder=30.0, elbow=35.0)  # a one-frame depth jump this big is a gap
 
 
 class Continuity:
@@ -356,7 +436,7 @@ class Continuity:
         self.reset()
 
     def reset(self):
-        self.state = {n: dict(value=None, kind=None, t=None, held=0, blending=False) for n in FUSED}
+        self.state = {n: dict(value=None, kind=None, t=None, held=0, blending=False) for n in CONTINUED}
         self.mode = {}
 
     def __call__(self, angles, source, now):
@@ -365,13 +445,15 @@ class Continuity:
             self.reset()
             return angles, source
         angles, source = dict(angles), dict(source)
-        for n in FUSED:
+        for n in CONTINUED:
             v, s, st = angles.get(n), source.get(n), self.state[n]
-            if v is None:
-                continue  # the joint is missing: downstream holds; the window runs out
+            if v is None or s is None:
+                continue  # missing (downstream holds; the window runs out) or not fused
             recent = st["t"] is not None and 0 <= now - st["t"] <= CONTINUITY_WINDOW_S
             if not recent:
                 st.update(held=0, blending=False)
+            if n == "base" and st["value"] is not None:
+                v = angles[n] = st["value"] + wrap(v - st["value"])  # no +-180 flip
             kind = "depth" if s in ("fused", "depth_consensus") else "skeleton"
             spike = (kind == "depth" and recent and st["kind"] == "depth"
                      and abs(v - st["value"]) > CONTINUITY_SPIKE[n])
@@ -459,7 +541,7 @@ class MirrorControl:
                  shoulder_board=SHOULDER_BOARD_COUNTS,
                  adaptive_shoulder=False, soft_return=False, shoulder_floor=None,
                  depth_guard=False, audit_overlap=False, torso_compensation=0.0, recover_elbow=False,
-                 elbow_consensus=False):
+                 elbow_consensus=False, base_depth=True, base_band_deg=None):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -539,7 +621,9 @@ class MirrorControl:
         self.robot_zero = {int(k): v for k, v in robot_zero.items()} if robot_zero else None
         self.absolute = {m for m in (2, 3, 4) if self.robot_zero is not None}
         self.abs_limits = dict(ABSOLUTE_LIMITS, **(absolute_limits or {}))
-        self.fusion = Fusion()
+        self.fusion = Fusion(base_depth=base_depth)
+        self.base_band = float(base_band_deg if base_band_deg is not None else
+                               BASE_BAND_DEG if base_depth else BASE_BAND_SKELETON_DEG)
         self.continuity = Continuity()
         self.resync = False
         self.catching_up = set()  # joints returning after a long gap: they move slowly
@@ -635,9 +719,9 @@ class MirrorControl:
                 continue
             base = values[0]
             rel = sorted(wrap(v - base) if n == "base" else v - base for v in values)
-            # The upper-arm heading is the jumpiest reading (the base band absorbs that), so
-            # it gets the band's width; otherwise it held up the start on the bench.
-            limit = max(spread_deg, BASE_BAND_DEG) if n == "base" else spread_deg
+            # The upper-arm heading is the jumpiest reading, so it gets a wider window
+            # than the other joints; otherwise it held up the start on the bench.
+            limit = max(spread_deg, BASE_STEADY_DEG) if n == "base" else spread_deg
             if n in self.used and rel[-1] - rel[0] > limit:
                 return
             zero[n] = base + rel[len(rel) // 2]  # median: one odd sample cannot set the zero
@@ -771,7 +855,7 @@ class MirrorControl:
             return None
         first = recent[0][1]
         rel = sorted(wrap(v - first) if n == "base" else v - first for _, v in recent)
-        if rel[-1] - rel[0] > (max(STEADY_DEG, BASE_BAND_DEG) if n == "base" else STEADY_DEG):
+        if rel[-1] - rel[0] > (max(STEADY_DEG, BASE_STEADY_DEG) if n == "base" else STEADY_DEG):
             return None
         del self.joining[n]
         return first + rel[len(rel) // 2]
@@ -794,10 +878,14 @@ class MirrorControl:
             self.base = heading
             return
         gap = heading - self.base  # the base filter is unwrapped: no +-180 flips
-        if abs(gap) > BASE_BAND_DEG:
-            self.base += gap - math.copysign(BASE_BAND_DEG, gap)
-            self.base_steady_since = None
-        elif abs(gap) > 0.5:
+        if abs(gap) > self.base_band:
+            excess = gap - math.copysign(self.base_band, gap)
+            self.base += excess
+            gap -= excess
+            if abs(excess) > 0.5:  # a real move; the filter's last creep does not restart the wait
+                self.base_steady_since = None
+                return
+        if abs(gap) > 0.5:
             if self.base_steady_since is None:
                 self.base_steady_since = now
             elif now - self.base_steady_since >= BASE_SETTLE_S:
@@ -871,6 +959,8 @@ class MirrorControl:
             # Not in absolute mode (the new person's actual angles would move the arm), and a
             # stop stays a stop: after S, R only re-maps and G still has to resume.
             self._hold_here()
+            if self.fusion.base is not None:
+                self.fusion.base.reset()
             self.zero = self.start = None
             self.catching_up, self.resync = set(), False
             self.not_before = None
@@ -926,11 +1016,9 @@ class MirrorControl:
                     if (self.depth_status == "ok" and abs(mapped - camera) <= 15
                             and abs(camera - depth["elbow"]) <= 12):
                         self.shadow_elbow = round((mapped + camera) / 2, 2)
-        raw, self.source = self.fusion(skeleton, depth, checked_depth=checked_depth)
-        if self.state == "LIVE":
-            raw, self.source = self.continuity(raw, self.source, captured)
-        else:
-            self.continuity.reset()  # WAIT/STOPPED: calibration and resume use fresh readings
+        in_range = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
+        usable = depth if in_range else {k: v for k, v in depth.items() if k != "base"}
+        raw, self.source = self.fusion(skeleton, usable, checked_depth=checked_depth)
         # Keep skeleton.base in the camera frame for offline comparison. Correct
         # before collecting the neutral window, using the same frame as arm_heading.
         self.torso = None
@@ -939,7 +1027,12 @@ class MirrorControl:
         if self.torso_compensation and raw is not None and raw["base"] is not None:
             raw["base"] = (None if self.torso is None else
                            wrap(raw["base"] - self.torso_compensation * self.torso))
-        in_range = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
+        # After the torso correction: holding the camera-frame heading while the torso keeps
+        # turning would look like an arm move.
+        if self.state == "LIVE":
+            raw, self.source = self.continuity(raw, self.source, captured)
+        else:
+            self.continuity.reset()  # WAIT/STOPPED: calibration and resume use fresh readings
         # To start, the D455 must see the operator at a working distance. While live, a
         # missing depth reading is fine (the skeleton carries on); only a measured
         # distance outside the range stops the motion.

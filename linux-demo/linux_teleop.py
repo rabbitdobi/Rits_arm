@@ -261,6 +261,11 @@ def arguments():
                         help="-1 swaps which wrist stop the robot uses for 'palm to camera'")
     mirror.add_argument("--wrist-gain", type=float, default=1.0,
                         help="Hand wrist servo degrees per degree of palm twist (0-3)")
+    mirror.add_argument("--no-base-depth", action="store_true",
+                        help="Base rotation from the skeleton alone with a 15 deg band (as before 2026-12-22)")
+    mirror.add_argument("--base-band-deg", type=float,
+                        help="Base ignores upper-arm heading changes smaller than this (default 5; "
+                             "15 with --no-base-depth). Raise it if the base jitters")
     mirror.add_argument("--shoulder-board", type=int, default=850,
                         help="Lowest ID 002 goal in encoder counts; the upper arm meets the board "
                              "at about 817-825 (0 = off)")
@@ -295,6 +300,8 @@ def arguments():
             parser.error("--shoulder-down-deg takes a value in [0, 120] (0 = no extra limit)")
         if not 0 <= args.shoulder_board <= 4095:
             parser.error("--shoulder-board takes encoder counts in [0, 4095] (0 = off)")
+        if args.base_band_deg is not None and not 0 <= args.base_band_deg <= 45:
+            parser.error("--base-band-deg must be in [0, 45]")
         if not 5 <= args.speed_deg <= 180:
             parser.error("--speed-deg must be in [5, 180]")
     if args.command == "run":
@@ -491,6 +498,7 @@ def run_mirror(bus, limits, args, stack):
                                    robot_zero=robot_zero, shoulder_down_deg=args.shoulder_down_deg,
                                    shoulder_board=args.shoulder_board or None,
                                    elbow_consensus=args.elbow_consensus,
+                                   base_depth=not args.no_base_depth, base_band_deg=args.base_band_deg,
                                    torso_compensation=args.torso_compensation,
                                    depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
@@ -518,6 +526,7 @@ def run_mirror(bus, limits, args, stack):
                          shoulder_down_deg=args.shoulder_down_deg or None,
                          shoulder_board=args.shoulder_board or None,
                          elbow_consensus=args.elbow_consensus,
+                         base_depth=not args.no_base_depth, base_band_deg=args.base_band_deg,
                          torso_compensation=args.torso_compensation,
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)

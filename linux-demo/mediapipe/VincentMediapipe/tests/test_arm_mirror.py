@@ -167,7 +167,10 @@ class PerJointTests(IdentityElbow):
 
 class BaseTests(IdentityElbow):
     def test_elbow_bend_with_heading_drift_does_not_turn_the_base(self):
-        r = Rig(joints=(1, 3)).run([world(40, raise_deg=-20, yaw_deg=0)] * 15)
+        # The skeleton heading drifts ~15 deg (median, 14 bench runs) when the elbow bends: the
+        # skeleton-only mode absorbs it with its wide band. The depth heading does not drift
+        # (test_base_depth.py checks that mode with a drifting skeleton).
+        r = Rig(joints=(1, 3), base_depth=False).run([world(40, raise_deg=-20, yaw_deg=0)] * 15)
         self.assertEqual(r.c.state, "LIVE")
         # elbow 40 -> 110 deg quickly while the measured heading drifts 20 deg
         for i in range(10):
