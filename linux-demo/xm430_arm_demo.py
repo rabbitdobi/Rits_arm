@@ -16,6 +16,9 @@ MIN_POSITION = 52
 TORQUE_ENABLE = 64
 STATUS_RETURN_LEVEL = 68
 HARDWARE_ERROR = 70
+ERROR_BITS = {0x01: "input voltage", 0x04: "overheating", 0x08: "encoder", 0x10: "electrical shock",
+              0x20: "overload"}
+ALERT = 0x80  # set in every reply while the motor has a hardware error; the reply is still valid
 PROFILE_ACCELERATION = 108
 PROFILE_VELOCITY = 112
 GOAL_POSITION = 116
@@ -60,6 +63,30 @@ class ArmBus:
         if error:
             raise DemoError(f"{device}: {operation}: {self.packet.getRxPacketError(error)}")
 
+    def read_any(self, motor, address, size=1):
+        """read() that also works while the motor reports a hardware error."""
+        reader = self.packet.read1ByteTxRx if size == 1 else self.packet.read4ByteTxRx
+        value, result, error = reader(self.port, motor, address)
+        self.check(motor, f"read address {address}", result, error & ~ALERT)
+        return value
+
+    def check_hardware(self, motor):
+        code = self.read_any(motor, HARDWARE_ERROR)
+        if code:
+            names = ", ".join(n for bit, n in ERROR_BITS.items() if code & bit) or "unknown"
+            raise DemoError(f"ID {motor:03} reports a hardware error 0x{code:02x} ({names})")
+
+    def health(self):
+        """{motor: {"error": code, "torque": 0/1}} for the end report; never raises."""
+        out = {}
+        for motor in JOINTS:
+            try:
+                out[motor] = dict(error=self.read_any(motor, HARDWARE_ERROR),
+                                  torque=self.read_any(motor, TORQUE_ENABLE))
+            except Exception as exc:  # noqa: BLE001
+                out[motor] = str(exc)
+        return out
+
     def read(self, motor, address, size=1):
         reader = self.packet.read1ByteTxRx if size == 1 else self.packet.read4ByteTxRx
         value, result, error = reader(self.port, motor, address)
@@ -74,8 +101,7 @@ class ArmBus:
     def positions(self):
         readings = {}
         for motor in JOINTS:
-            if self.read(motor, HARDWARE_ERROR):
-                raise DemoError(f"ID {motor:03} reports a hardware error")
+            self.check_hardware(motor)
             value = self.read(motor, PRESENT_POSITION, 4)
             readings[motor] = value - (1 << 32) if value >= 1 << 31 else value  # signed
         return readings
@@ -98,8 +124,7 @@ class ArmBus:
         now = time.monotonic()
         if now - self._last_error_check >= error_check_s:
             for motor in JOINTS:
-                if self.read(motor, HARDWARE_ERROR):
-                    raise DemoError(f"ID {motor:03} reports a hardware error")
+                self.check_hardware(motor)
             self._last_error_check = now
         self.check(None, "sync read positions", self._sync_read.txRxPacket(), 0)
         readings, telemetry = {}, {}
@@ -204,7 +229,7 @@ class ArmBus:
     def verify_hold(self, pose):
         """Check goal registers after an unacknowledged stop, not physical settling."""
         for motor, goal in pose.items():
-            if self.read(motor, GOAL_POSITION, 4) != goal:
+            if self.read_any(motor, GOAL_POSITION, 4) != goal:
                 # Do not chase an old position if this motor was still moving.
                 raise DemoError(f"ID {motor:03}: hold goal unconfirmed, check the arm immediately")
 

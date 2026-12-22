@@ -116,6 +116,12 @@ PY
         echo "Saving to $out"
         python linux_teleop.py teach --arm-port "$ARM" --calibration "$out"
         ;;
+    cable-limits)
+        # How far each joint may turn before a cable pulls: moved by hand, torque off.
+        need_port "$ARM"
+        shift
+        python linux_teleop.py cable-limits --arm-port "$ARM" "$@"
+        ;;
     zero)
         need_port "$ARM"
         python linux_teleop.py zero --arm-port "$ARM"
@@ -281,6 +287,8 @@ Usage: ./demo.sh <step>
   camera   D455 hand tracking preview (no motion)
   teach    record neutral + six 20 mm poses -> calibration/bench_<time>.json
   arm      live arm mapping with the newest calibration
+  cable-limits  measure how far each joint may turn before a cable pulls (once, torque off;
+           again after moving a cable; --joints 1,3 for some joints only)
   zero     record the robot's straight-arm pose once: mirror then copies actual angles
   mirror   copy your right arm's joint angles to the robot (no teach)
            extra options pass through, e.g. ./demo.sh mirror --joints 1 --signs -1,1,1,1

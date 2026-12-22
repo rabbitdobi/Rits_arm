@@ -604,7 +604,7 @@ class SyncReadTests(unittest.TestCase):
         def single(motor, address, size=1):
             calls["single"] += 1
             return 0
-        bus.read = single
+        bus.read_any = single
         for _ in range(5):
             self.assertEqual(bus.fast_positions(), present)
         self.assertEqual(calls["tx"], 5)

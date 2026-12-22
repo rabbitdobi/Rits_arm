@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import time
 
+import cable_limits
 from xm430_arm_demo import (
     ArmBus, DemoError, JOINTS, MAX_DEMO_TRAVEL, START_TOLERANCE,
     TRACKING_TOLERANCE, require_near,
@@ -205,6 +206,9 @@ def arguments():
     zero = commands.add_parser("zero", help="Record the robot's straight-arm reference pose")
     zero.add_argument("--arm-port", required=True)
     zero.add_argument("--output", type=Path, default=HERE / "calibration" / "robot_zero.json")
+    cable = commands.add_parser("cable-limits", help="Measure how far each joint may turn before a cable pulls")
+    cable.add_argument("--arm-port", required=True)
+    cable.add_argument("--joints", default="1,2,3,4", help="Only these IDs; the others keep their limits")
     for name in ("teach", "release"):
         sub = commands.add_parser(name)
         sub.add_argument("--arm-port", required=True)
@@ -215,9 +219,10 @@ def arguments():
     mirror.add_argument("--joints", default="1,2,3,4", help="Motor IDs to move, e.g. 1 or 1,2 (others hold)")
     mirror.add_argument("--signs", default="1,1,1,1", help="Direction per ID 1-4: 1 or -1")
     mirror.add_argument("--gains", default="1,1,1,1", help="Robot degrees per human degree, per ID 1-4")
-    mirror.add_argument("--range-deg", default="120",
+    mirror.add_argument("--range-deg",
                         help="Max travel each way from the start pose: one value, or four for IDs 1-4 "
-                             "(e.g. 90,45,60,45)")
+                             "(e.g. 90,45,60,45). Default 120 for a joint measured with ./demo.sh "
+                             "cable-limits, else 45. The measured limits always apply as well")
     mirror.add_argument("--absolute", action="store_true",
                         help="Copy actual shoulder/elbow/wrist angles using calibration/robot_zero.json. "
                              "Off by default: with this table-mounted arm a hanging upper arm would "
@@ -274,20 +279,29 @@ def arguments():
     run.add_argument("--calibration", type=Path)
     run.add_argument("--hand-port")
     args = parser.parse_args()
+    if args.command == "cable-limits":
+        try:
+            args.joints = tuple(dict.fromkeys(int(v) for v in args.joints.split(",")))
+        except ValueError:
+            parser.error("--joints takes IDs, e.g. 1,3")
+        if not set(args.joints) <= set(JOINTS):
+            parser.error("--joints uses IDs 1-4")
     if args.command == "mirror":
         try:
             args.joints = tuple(int(v) for v in args.joints.split(","))
             args.signs = tuple(int(v) for v in args.signs.split(","))
             args.gains = tuple(float(v) for v in args.gains.split(","))
-            ranges = tuple(float(v) for v in args.range_deg.split(","))
-            args.range_deg = ranges * 4 if len(ranges) == 1 else ranges
+            if args.range_deg is not None:
+                ranges = tuple(float(v) for v in args.range_deg.split(","))
+                args.range_deg = ranges * 4 if len(ranges) == 1 else ranges
         except ValueError:
             parser.error("--joints, --signs and --gains take comma-separated numbers")
         if not set(args.joints) <= set(JOINTS) or len(args.signs) != 4 or len(args.gains) != 4:
             parser.error("--joints uses IDs 1-4; --signs and --gains need four values")
         if any(v not in (1, -1) for v in args.signs) or any(not 0 < g <= 2 for g in args.gains):
             parser.error("--signs must be 1 or -1; --gains must be in (0, 2]")
-        if len(args.range_deg) != 4 or not all(0 < r <= 120 for r in args.range_deg):
+        if args.range_deg is not None and (len(args.range_deg) != 4
+                                           or not all(0 < r <= 120 for r in args.range_deg)):
             parser.error("--range-deg takes one or four values in (0, 120]")
         if not 0 <= args.torso_compensation <= 1 or (args.torso_compensation and 1 not in args.joints):
             parser.error("--torso-compensation needs ID 001 and a weight in [0, 1]")
@@ -333,6 +347,9 @@ def main():
                 return 0
             if args.command == "mirror":
                 return run_mirror(bus, limits, args, stack)
+            if args.command == "cable-limits":
+                cable_limits.measure(bus, limits, args.joints)
+                return 0
             if args.command == "zero":
                 return record_zero(bus, limits, args.output)
             if args.command == "release":
@@ -402,6 +419,10 @@ def run_mirror(bus, limits, args, stack):
     from arm_mirror import MirrorControl
     from xm430_arm_demo import PROFILE_ACCELERATION, PROFILE_VELOCITY
 
+    cable = cable_limits.load()
+    motor_limits, limits = limits, cable_limits.tighten(limits, cable)
+    if args.range_deg is None:
+        args.range_deg = cable_limits.default_ranges(cable)
     if any(bus.read(motor, 64) for motor in JOINTS):  # TORQUE_ENABLE
         raise DemoError("Motors are still locked from the last run. Support the arm, run "
                         "./demo.sh release (press Enter), then start again")
@@ -433,7 +454,9 @@ def run_mirror(bus, limits, args, stack):
                           json.loads(zero_path.read_text(encoding="utf-8"))["pose"].items()}
         except (ValueError, KeyError, TypeError) as exc:
             raise DemoError(f"{zero_path} is unreadable ({exc}); run ./demo.sh zero again") from exc
-        if not all(m in robot_zero and limits[m][0] <= robot_zero[m] <= limits[m][1] for m in (2, 3, 4)):
+        # The straight pose is only a reference; it may lie outside the cable limits.
+        if not all(m in robot_zero and motor_limits[m][0] <= robot_zero[m] <= motor_limits[m][1]
+                   for m in (2, 3, 4)):
             raise DemoError(f"{zero_path} lacks valid poses for IDs 2-4; run ./demo.sh zero again")
         print(f"Absolute mode ({zero_path.name}): shoulder, elbow and wrist copy your actual angles\n"
               "(limits -60..90 / 0..140 / +-80 deg; --range-deg then applies to the base only).\n"
@@ -456,7 +479,21 @@ def run_mirror(bus, limits, args, stack):
               "times; the fingers then follow.\n"
               + ("" if args.no_wrist else "The wrist turns with your forearm rotation (palm to camera = one stop, sideways = middle). ")
               + "If the hand is not tracked, step a little closer.")
-    bus.capture(limits, tolerance=25)  # torque off and the arm roughly still
+    bus.capture(motor_limits, tolerance=25)  # torque off and the arm roughly still
+    bus.fast_positions()
+    volts = [x["voltage_v"] for x in (bus.telemetry or {}).values()]
+    if volts:
+        print(f"Motor supply: {min(volts):.1f} V")
+        if min(volts) < 11.0:
+            raise DemoError(f"Motor supply is only {min(volts):.1f} V without load: charge the Kobuki battery "
+                            "or check the power cable. Mirror cancelled.")
+        if min(volts) < 11.6:
+            print("That is low without load: the battery may be nearly empty. Expect pauses.")
+    for m in JOINTS:
+        print(f"ID {m:03} {JOINTS[m]}: " + (f"cable limits {limits[m][0]}..{limits[m][1]}" if m in cable else
+              f"NO CABLE LIMIT MEASURED, +-{args.range_deg[m - 1]:g} deg from the start only"))
+    if set(cable) != set(JOINTS):
+        print("Watch the cables. Run ./demo.sh cable-limits once to protect them from any start pose.")
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
           f"+-{'/'.join(f'{r:g}' for r in args.range_deg)} deg from the start pose "
@@ -468,14 +505,21 @@ def run_mirror(bus, limits, args, stack):
     stack.callback(report_hold, bus, args.arm_port)
     # ~2 degrees: the operator is holding the arm by hand at this moment.
     pose = bus.positions()
+    # enable() accepts 25 counts of drift after this reading: stay that far inside.
+    cable_limits.check_start(pose, limits, cable, inside=25)
     floor = args.shoulder_floor
+    if floor is not None:
+        floor = max(floor, limits[2][0])
     if (args.shoulder_board and not args.absolute and 2 in args.joints
             and pose[2] < args.shoulder_board):
         raise DemoError(f"Shoulder ID 002 reads {pose[2]}, below the board line {args.shoulder_board}: "
                         "raise the upper arm (about 1050-1200) and start again. Mirror cancelled.")
     if floor is not None and not limits[2][0] <= floor <= min(pose[2], limits[2][1]):
         raise DemoError("Shoulder floor outside limits or above current position. Mirror cancelled.")
-    goal = bus.enable(pose, limits, tolerance=25)
+    goal = bus.enable(pose, motor_limits, tolerance=25)
+    if args.absolute:
+        # Absolute targets do not use the range around the start; keep it for unmeasured joints.
+        limits = cable_limits.fallback(limits, cable, goal, args.range_deg)
     if args.shoulder_board and 2 in args.joints and goal[2] < args.shoulder_board:
         raise DemoError("Locked shoulder below board line. Mirror cancelled.")
     if floor is not None and goal[2] < floor:
@@ -502,7 +546,7 @@ def run_mirror(bus, limits, args, stack):
                                    torso_compensation=args.torso_compensation,
                                    depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
-                                   start_goal=goal, limits=limits,
+                                   start_goal=goal, limits=limits, cable_limits=cable,
                                    hand=None if not args.hand_port else dict(
                                        port=args.hand_port, wrist=wrist_on, wrist_cal=wrist_cal, timed_slew=args.timed_hand,
                                        wrist_sign=args.wrist_sign, wrist_gain=args.wrist_gain,
@@ -516,11 +560,17 @@ def run_mirror(bus, limits, args, stack):
         # where they are instead of finishing a queued move.
         try:
             live._hold_here()
-            bus.verify_hold(live.goal)  # goal writes are not acknowledged: read them back
+            bus.send_pose(live.goal)    # again, even if unchanged: writes are not acknowledged
+            bus.verify_hold(live.goal)
             end["hold"] = "confirmed"
         except Exception as exc:  # noqa: BLE001
             end["hold"] = f"NOT CONFIRMED: {exc}"
             print(f"Could not confirm the hold command on exit: {exc}", file=sys.stderr)
+        end["motors"] = bus.health()
+        limp = [m for m, v in end["motors"].items() if isinstance(v, dict) and not v["torque"]]
+        if limp:
+            end["hold"] = f"NOT HOLDING: torque off on ID {limp}"
+            print(f"SUPPORT THE ARM: torque is OFF on ID {limp}. Then ./demo.sh reboot-motors", file=sys.stderr)
     # Registered first, so it runs after the motor hold. "running" stays in the file if the
     # program was killed or the computer lost power.
     end_path = out_dir / f"mirror-{stamp}.end.json"

@@ -87,6 +87,15 @@ STALL_LIGHT_S = 1.0
 # lowers the arm or the motor gets higher.
 LIFT_STRAIN_MA = 700      # above the ~500 mA of a normal hold with the hand on
 LIFT_STRAIN_S = 5.0       # this long over it: ease off to a normal holding push
+# Supply voltage. The XM430 works from 10.0 V and flags an error below 9.5 V. Run 12-22 19:35: a
+# weak battery fell to 8.4 V while the shoulder lifted at 1.6 A, and ID 001 ended the run.
+VOLT_SLOW = 10.5          # below this, slow down in proportion
+VOLT_HOLD = 9.8           # below this for two readings (or once below VOLT_NOW), stop moving
+VOLT_NOW = 9.5
+VOLT_REST_S = 1.0         # move again after this long above VOLT_SLOW
+VOLT_DEAD_S = 5.0         # not back by then: the supply cannot even hold the arm
+VOLT_HOLDS = 3            # this many holds within VOLT_WINDOW_S: stop until G
+VOLT_WINDOW_S = 30.0
 STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
 SHOULDER_DOWN_DEG = 15.0  # optional max shoulder travel downward from the start (--shoulder-down-deg)
 # The upper arm meets the board at ID 002 ~817-825 counts (bench 2026-12-16 and 12-18). The
@@ -611,6 +620,11 @@ class MirrorControl:
         self.stall_counts = min(STALL_COUNTS, int(1.5 * self.max_step))
         self.blocked = {}               # motor -> position where it was found stuck
         self.lift = None                # shoulder too heavy to go higher: dict(at, cap)
+        self.volts = None               # lowest motor voltage in the last reading
+        self.volt_low = 0               # readings in a row below VOLT_HOLD
+        self.volt_hold = None           # paused for the supply: dict(since, good)
+        self.volt_holds = []            # when recent pauses began
+        self.volt_rest = None           # after a pause: dict(good), motion needs a rested supply
         self.strain_since = None        # shoulder pushing up over LIFT_STRAIN_MA since then
         self.fault = None               # latched: a new lock is required after a limit conflict
         self.tracking = "WAIT"          # per-frame evidence, separate from the engagement state
@@ -695,7 +709,8 @@ class MirrorControl:
                      operator_z=None if distance is None else round(distance, 3), verdict=verdicts,
                      filtered={n: (None if f.value is None else round(f.value, 2)) for n, f in self.filters.items()},
                      goal=self.goal, target=target, sent=sent, present=self.present,
-                     blocked=self.blocked or None, lift=self.lift, tracking=self.tracking,
+                     blocked=self.blocked or None, lift=self.lift,
+                     supply_v=self.volts, supply_hold=self.volt_hold is not None, tracking=self.tracking,
                      telemetry=self.telemetry, fault=self.fault, stall_check_t=self.stall_check_t,
                      blocked_bounds={m: self._bounds(m) for m in self.blocked})
         if self.torso_compensation:
@@ -735,6 +750,8 @@ class MirrorControl:
                 return
             zero[n] = base + rel[len(rel) // 2]  # median: one odd sample cannot set the zero
         self.present = self._positions()
+        if not self._supply_rested(self.clock()):
+            return
         if self.configured_floor is not None and self.present[2] < self.configured_floor:
             self._set("STOPPED", "shoulder below configured floor")
             return
@@ -765,6 +782,7 @@ class MirrorControl:
         self.base_steady_since, self.base_prev = None, None
         self.joining = {}
         self.stall = {}
+        self.volt_low, self.volt_hold = 0, None
         self.strain_since = None  # self.lift stays: a pause does not make the arm lighter
         self.recovery = ElbowRecovery()
         self.interrupted.clear()
@@ -847,12 +865,106 @@ class MirrorControl:
             return
         lead = max(STALL_LIGHT_COUNTS, self.stall_counts)
         since = self.stall.get(2)
-        if gap <= lead:
+        if gap < lead:  # the goal is never commanded further ahead than `lead`
             self.stall.pop(2, None)
         elif since is None or since[2] != 1 or abs(here - since[1]) > STALL_MOVED:
             self.stall[2] = (now, here, 1)
         elif now - since[0] >= STALL_S:
             self._cap_lift(here, lead, now)
+
+    def _supply_low(self, now):
+        """Track the supply voltage. True while motion must pause to let it recover."""
+        values = [x["voltage_v"] for x in (self.telemetry or {}).values() if x.get("voltage_v")]
+        self.volts = min(values) if values else None
+        if self.volts is None:
+            return self.volt_hold is not None
+        self.volt_low = self.volt_low + 1 if self.volts < VOLT_HOLD else 0
+        hold = self.volt_hold
+        if hold is None:
+            if self.volt_low < 2 and self.volts >= VOLT_NOW:
+                return False
+            self.volt_hold = dict(since=now, good=None)
+            self.volt_rest = dict(good=None)
+            self.volt_holds = [t for t in self.volt_holds if now - t <= VOLT_WINDOW_S] + [now]
+            if len(self.volt_holds) >= VOLT_HOLDS:
+                self._supply_stop()
+            return True
+        if self.volts < VOLT_SLOW:
+            hold["good"] = None
+            if now - hold["since"] >= VOLT_DEAD_S:
+                self._supply_stop()
+            return True
+        if hold["good"] is None:
+            hold["good"] = now
+        if now - hold["good"] < VOLT_REST_S:
+            return True
+        self.volt_hold = self.volt_rest = None
+        # Return to the operator's pose slowly: a rush would pull the voltage down again.
+        self.catching_up |= {n for n in self.used if self.zero.get(n) is not None}
+        self.resync = bool(self.catching_up)
+        return False
+
+    def _supply_rested(self, now):
+        """After a voltage pause, WAIT (also via G or R) may not move before the supply is back."""
+        if self.volt_rest is None:
+            return True
+        values = [x["voltage_v"] for x in (self.telemetry or {}).values() if x.get("voltage_v")]
+        self.volts = min(values) if values else None
+        if self.volts is None or self.volts < VOLT_SLOW:
+            self.volt_rest["good"] = None
+            self.view_issue = f"Low supply voltage {self.volts or 0:.1f} V: check the battery"
+            return False
+        if self.volt_rest["good"] is None:
+            self.volt_rest["good"] = now
+        if now - self.volt_rest["good"] < VOLT_REST_S:
+            return False
+        self.volt_rest = None
+        return True
+
+    def _supply_stop(self):
+        self._set("STOPPED", f"supply voltage low ({self.volts:.1f} V)")
+        self.note = f"STOPPED | {self.reason}: charge the battery or check the power cable"
+        self.volt_hold, self.volt_holds, self.volt_low = None, [], 0
+
+    def _supply_scale(self):
+        """1 at a healthy voltage, down to 0.2 at VOLT_HOLD."""
+        if self.volts is None:
+            return 1.0
+        return max(0.2, min(1.0, 0.2 + 0.8 * (self.volts - VOLT_HOLD) / (VOLT_SLOW - VOLT_HOLD)))
+
+    def _hold_light(self, now):
+        """Stop motion with no more push than a normal hold (the shoulder keeps carrying its load).
+
+        The pose is chosen once per pause: following a sagging arm would walk it down.
+        """
+        self.stall = {}
+        if self.volt_hold is not None and self.volt_hold.get("held"):
+            if now - self.resent.get("supply", float("-inf")) >= STALL_RESEND_S:
+                self.bus.send_pose(dict(self.goal))  # writes are not acknowledged
+                self.resent["supply"] = now
+            return
+        if self.volt_hold is not None:
+            self.volt_hold["held"] = True
+        self.resent["supply"] = now
+        pose = dict(self.present)
+        if self.goal[2] > pose[2]:
+            pose[2] = min(self.goal[2], pose[2] + STALL_LIGHT_COUNTS)
+        pose = {m: max(self.limits[m][0], min(self.limits[m][1], v)) for m, v in pose.items()}
+        pose = {m: self.goal[m] if abs(self.goal[m] - self.present[m]) <= STALL_LIGHT_COUNTS else v
+                for m, v in pose.items()}
+        self.bus.send_pose(pose)
+        self.goal = pose
+        verify = getattr(self.bus, "verify_hold", None)
+        if self.state == "STOPPED" and verify is not None:
+            # Nothing is polled or sent again once stopped: be sure that this write arrived.
+            for attempt in range(3):
+                try:
+                    verify(pose)
+                    break
+                except Exception:  # noqa: BLE001 - the last failure ends the run (exit hold)
+                    if attempt == 2:
+                        raise
+                    self.bus.send_pose(pose)
 
     def _cap_lift(self, here, lead, now):
         """Keep the shoulder's goal at most `lead` counts above where it is."""
@@ -1235,7 +1347,11 @@ class MirrorControl:
             if lag > LAG_COUNTS + 2 * self.max_step:  # goals may lead the motor by 2 steps
                 from xm430_arm_demo import DemoError
                 raise DemoError(f"Position tracking failed: a motor lags its goal by {lag} counts")
-            if not tracked or self.clock() - captured > MAX_GAP:
+            if self._supply_low(self.stall_check_t):
+                self._hold_light(self.stall_check_t)
+                tracked, verdicts = False, {}
+                self.view_issue = f"Low supply voltage {self.volts or 0:.1f} V: check the battery"
+            elif not tracked or self.clock() - captured > MAX_GAP:
                 self._hold_here()
                 if tracked:
                     self.view_issue = "Camera frame delayed"
@@ -1249,6 +1365,7 @@ class MirrorControl:
                 # and never more than two steps ahead of where each motor actually is, so lost
                 # writes cannot pile up into a jump. The profile velocity caps the rest.
                 dt = min(STEP_DT_MAX, self.clock() - self.last_send)
+                power = self._supply_scale()
                 step = {}
                 for m in self.goal:
                     name = NAMES[m - 1]
@@ -1258,10 +1375,12 @@ class MirrorControl:
                     if age < 0.08:
                         initial = min(speed, RESYNC_SPEED_DEG * COUNTS_PER_DEG)
                         speed = initial + (speed - initial) * max(0.0, age) / 0.08
-                    limit = max(1, int(speed * dt))
+                    limit = max(1, int(speed * power * dt))
                     s = self.goal[m] + max(-limit, min(limit, target[m] - self.goal[m]))
-                    lead = 2 * self.max_step
-                    step[m] = max(self.present[m] - lead, min(self.present[m] + lead, s))
+                    lead = max(STALL_LIGHT_COUNTS, int(2 * self.max_step * power))
+                    # The shoulder lifts the whole arm: its push is limited while moving too.
+                    up = min(lead, max(STALL_LIGHT_COUNTS, self.stall_counts)) if m == 2 else lead
+                    step[m] = max(self.present[m] - lead, min(self.present[m] + up, s))
                 # Never let the motor-lead clamp pull a normal tracking command
                 # below the configured floor. A stop holds the measured pose.
                 if self.configured_floor is not None and step[2] < self.configured_floor:
@@ -1279,6 +1398,8 @@ class MirrorControl:
                 # The motor-lead clamp follows a motor that sagged or was pushed: never let it
                 # carry a goal below the board line or past a found obstacle.
                 step = {m: max(self.floor[m], min(self.ceiling[m], v)) for m, v in step.items()}
+                # Last word: the motor and cable limits, whatever the motor's reading.
+                step = {m: max(self.limits[m][0], min(self.limits[m][1], v)) for m, v in step.items()}
                 if step != self.goal:
                     self.bus.send_pose(step)
                     self.goal = sent = step

@@ -196,7 +196,7 @@ class HandTests(unittest.TestCase):
 class TelemetryTests(unittest.TestCase):
     def test_failed_goal_readback_raises_without_moving(self):
         bus = x.ArmBus.__new__(x.ArmBus)
-        bus.read = Mock(return_value=906)
+        bus.read_any = Mock(return_value=906)
         with self.assertRaises(x.DemoError):
             bus.verify_hold({2: 847})
 
@@ -205,7 +205,7 @@ class TelemetryTests(unittest.TestCase):
         bus.port, bus.packet = Mock(), Mock()
         sync = Mock()
         bus.sdk = Mock(COMM_SUCCESS=0, GroupSyncRead=Mock(return_value=sync))
-        bus.read = Mock(return_value=0)
+        bus.read_any = Mock(return_value=0)
         sync.txRxPacket.return_value = 0
         sync.getData.side_effect = lambda m, a, n: {126: 65534, 132: 980, 144: 119, 146: 35}[a]
         self.assertEqual(bus.fast_positions()[2], 980)
