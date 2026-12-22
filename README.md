@@ -1,102 +1,81 @@
 # Rits_arm
 
-## Get the code: clone once, pull for future updates
+A robot arm and five-finger hand that copy your right arm and hand, seen by a depth camera.
+PBL2 team project.
 
-Install [Git](https://git-scm.com/downloads) first. Open Terminal on macOS/Linux,
-or Command Prompt / Git Bash on Windows.
+## How it works
 
-### First time: clone this repository
+```mermaid
+flowchart LR
+    A[RealSense D455<br/>color + depth] --> B[MediaPipe<br/>arm and hand tracking]
+    B --> C[Python control<br/>mapping and limits]
+    C -->|U2D2| D[4 XM430 motors<br/>base, shoulder, elbow, wrist]
+    C -->|USB serial| E[Arduino hand<br/>5 fingers + wrist rotation]
+```
 
-Go to the directory where you want to keep the project, then run:
+Everything runs in Python on one Linux laptop. ROS is not used.
+
+## Repository layout
+
+| Folder | Contents |
+| --- | --- |
+| [teleop](teleop/README.md) | The main program: arm mirroring and hand control |
+| [firmware](firmware/arduinohand/arduinohand.ino) | Arduino program for the robot hand |
+| [webcam-demo](webcam-demo/README.md) | Hand tracking with an ordinary webcam, with or without the robot hand |
+| [docs](docs) | Operating guide, setup notes and experiment records |
+
+## Get the code
 
 ```bash
 git clone https://github.com/rabbitdobi/Rits_arm.git
 cd Rits_arm
 ```
 
-`git clone` creates a new `Rits_arm` folder and downloads the repository into it.
-You only need to do this once. It does **not** update an existing clone; if a
-non-empty `Rits_arm` folder already exists at that location, cloning there fails.
+To update an existing copy, run `git switch main` and then `git pull --ff-only`.
 
-Next, follow the [setup and run instructions](mediapipe/VincentMediapipe/README.md#quick-start)
-to install Python dependencies and start the tracker.
+If you used the old `linux-demo` folder, follow
+[these steps](docs/operating-guide.md#moving-from-the-old-linux-demo-folder) to keep your calibration.
 
-### Already cloned: update your existing code
+## Run it
 
-When new changes have been merged into GitHub's `main` branch, stop the tracker
-and open a terminal in your existing `Rits_arm` folder, then run:
+**With a webcam only** (Python 3.10 or newer): follow the
+[tracker's quick start](webcam-demo/mediapipe/VincentMediapipe/README.md#quick-start).
 
-```bash
-git switch main
-git pull --ff-only
-```
-
-If the terminal is in the folder containing `Rits_arm`, run `cd Rits_arm` first.
-`git pull` updates files **inside the existing clone**; it does not create a new
-folder. You do not need to clone again after each change. Changes on a feature
-branch or an unmerged pull request are not included in `main` yet.
-
-If dependencies have changed, activate your existing Python environment and run:
+**With the robot** (Ubuntu, D455, U2D2 and the powered arm):
 
 ```bash
-python -m pip install -r mediapipe/VincentMediapipe/requirements.txt
+cd teleop
+./demo.sh setup          # first time only
+./demo.sh check          # read-only motor check, no movement
+./demo.sh probe          # camera preview
+./demo.sh cable-limits   # once: measure how far each joint may turn
+./demo.sh mirror --joints 3   # elbow only, for the first test
+./demo.sh flash-hand     # once: upload the hand firmware
+./demo.sh wrist-limits   # once: measure the hand's wrist stops
+./demo.sh mirror-hand    # whole arm and hand
 ```
 
-If Git reports local changes or diverging branches, save your work before
-resolving the update. Do not delete your clone or discard your own edits just to
-get the latest code.
+> **Before powering the arm**, read the [operating guide](docs/operating-guide.md).
+> Keep the space around the arm clear and the motor power switch within reach.
+> Support the arm whenever torque is off, because it will drop.
 
-## About this project
+Chinese installation and wiring notes: [docs/setup-zh.md](docs/setup-zh.md).
 
-A PBL2 project connecting MediaPipe hand tracking to a fixed-base, five-finger robotic hand and arm through ROS.
+## Tests
 
-## Try VincentMediapipe
+The tests need no camera or robot. With the dependencies installed, run from the repository root:
 
-Want to run the right-hand tracker on your own computer? Start with the
-[installation and usage guide](mediapipe/VincentMediapipe/README.md#quick-start).
-It covers cloning this repository, macOS/Linux and Windows setup, camera
-selection, CSV/JSON output, and running again later.
+```bash
+python -m unittest discover -s teleop/tests
+python -m unittest discover -s webcam-demo/mediapipe/VincentMediapipe/tests
+```
 
-The hand landmark model is included. You need Git, Python 3.10 or newer, and a
-camera. This version displays fingertip positions, speeds and glowing trails;
-it does not require ROS or a robotic hand.
+## Team
 
-## Project Goal
-
-Develop a prototype that follows a user's finger movements and demonstrates controlled grasping of lightweight objects. The proposed application is remote handling of delicate objects at a fixed workstation.
-
-## Team Responsibilities
-
-| Team member | Responsibility |
+| Member | Work |
 | --- | --- |
-| Ayano | MediaPipe hand tracking and tracking output |
-| Shota | ROS integration with the robotic hardware and motor control |
-| Vinny | Connection between MediaPipe and ROS, data conversion, and system integration |
+| Ayano | MediaPipe hand tracking, finger and wrist angles |
+| Shota | Robot hand firmware and the webcam-to-hand bridge |
+| Vinny | Depth camera tracking, arm mirroring and system integration |
 
-## System Overview
-
-```text
-Camera -> MediaPipe hand tracking -> Integration bridge -> ROS -> Robotic hand
-```
-
-The team will agree on the tracking output, ROS input, finger order, value ranges, update rate, and behavior when tracking is lost before implementing the bridge.
-
-## Development Milestones
-
-1. Agree on the interface between MediaPipe and ROS.
-2. Test the connection using simulated finger commands.
-3. Connect live tracking output to the ROS input.
-4. Calibrate finger movement and test the integrated system.
-5. Demonstrate grasping and releasing a lightweight object, such as an empty paper cup.
-
-## Optional Extensions
-
-- Mount and integrate the hand with the fixed-base robotic arm.
-- Add grip sensing and feedback if supported by the hardware.
-- Compare grasping performance with and without feedback.
-
-## Current Status
-
-VincentMediapipe can track the right hand and export fingertip positions and
-speeds. See the [MediaPipe directory](mediapipe/README.md) for the separate
-versions and shared model. ROS and hardware integration are still in development.
+Videos and test logs are kept in a separate private repository. Do not commit them here.

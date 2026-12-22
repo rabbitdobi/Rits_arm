@@ -29,5 +29,8 @@ logs/
 .vscode/
 
 # Per-bench arm calibrations
-linux-demo/calibration/
-linux-demo/.uploaded
+teleop/calibration/
+teleop/bench*.json
+teleop/.uploaded
+# Left behind by the old folder name until ./demo.sh migrate is run
+linux-demo/
