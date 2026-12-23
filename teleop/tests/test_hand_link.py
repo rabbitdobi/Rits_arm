@@ -3,6 +3,7 @@ import math
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -127,6 +128,16 @@ class HandLinkTest(unittest.TestCase):
             if link.wrist_value != 95:
                 break
         self.assertGreaterEqual(min(link.fingers), 90)
+
+    def test_thumb_stays_near_half_closed_fingers(self):
+        link = HandLink(SimpleNamespace(write=len), steady=True)
+        self.assertEqual(link._grip([0, 90, 90, 90, 90])[0], 72)          # not in the way before the grip
+        self.assertEqual(link._grip([180, 90, 90, 90, 90])[0], 102)
+        self.assertEqual(link._grip([0, 150, 150, 150, 150])[0], 150)
+        self.assertEqual(link._grip([180, 20, 20, 20, 20])[0], 20)
+        for own in (0, 90, 180):                                           # and no sudden change on the way
+            way = [link._grip([own, v, v, v, v])[0] for v in range(181)]
+            self.assertLessEqual(max(abs(b - a) for a, b in zip(way, way[1:])), 4)
 
     def test_grip_locks_the_wrist_and_closes_the_thumb(self):
         link = HandLink(FakePort(), wrist_cal=CAL)

@@ -23,7 +23,8 @@ WRIST_STEP = 6           # max change per packet: 120 units/s
 JUMP_FRACTION = 1 / 3    # a wrist target this far (of the stop-to-stop travel) from the last one ...
 JUMP_SECONDS = 0.3       # ... must last this long: palm landmarks flip for a few frames
 GRIP_ON, GRIP_OFF = 70, 90  # finger values: 3 of the 4 fingers below ON = grip, until fewer are below OFF
-THUMB_OPEN = 120         # with at least three fingers this far open the thumb opens too
+THUMB_FREE = 30          # the thumb may differ this much from the two middle fingers, half closed; less towards
+THUMB_CLOSED, THUMB_OPEN = 70, 120   # ... these finger values: with a fist it closes, with an open hand it opens
 MAX_STEP_SECONDS = .10   # never spend more than two ticks of motion on one packet
 WRIST_FILE = Path(__file__).resolve().parent / "calibration" / "hand_wrist.json"
 DEFAULT_WRIST = dict(palm=45, back=135, neutral=90)  # safe until measured
@@ -134,15 +135,20 @@ class HandLink:
         return True
 
     def _grip(self, digits):
-        """Digits with the thumb closed along with a grip. The thumb's own range is learnt from
-        rare extremes, so in a real fist it stopped a third open (2026-12-23) and held nothing."""
+        """Digits with the thumb kept near the two middle fingers.
+
+        The camera hardly sees what the thumb does: its reading told an open hand from a fist in 60-90%
+        of the frames (16 runs, 2026-12-21 to 23). On its own it stopped a third open in a fist and held
+        nothing, stayed shut in an open hand, and with a half-closed hand it was far more closed than the
+        fingers a quarter of the time, which pushes the object away before they are around it."""
         self.gripping = self.steady and sum(v < (GRIP_OFF if self.gripping else GRIP_ON) for v in digits[1:]) >= 3
+        if not self.steady:
+            return digits
         a, b = sorted(digits[1:])[1:3]
-        if not self.gripping:
-            # And opening with an open hand: seen from the side the thumb often reads as closed
-            # (4-21 with four open fingers, 2026-12-23 17:55), which would push a cup away.
-            return [max(digits[0], (a + b) / 2), *digits[1:]] if self.steady and a > THUMB_OPEN else digits
-        return [min(digits[0], (a + b) / 2), *digits[1:]]
+        middle = (a + b) / 2
+        part = max(0.0, min(1.0, (middle - THUMB_CLOSED) / (THUMB_OPEN - THUMB_CLOSED)))     # 0 fist, 1 open
+        tighter = 3 * max(0.0, THUMB_CLOSED - middle)       # around the object already: it may press harder
+        return [max(middle - THUMB_FREE * (1 - part) - tighter, min(middle + THUMB_FREE * part, digits[0])), *digits[1:]]
 
     def _step(self, base, previous, now):
         if not self.timed_slew or previous is None or now - previous > .25:
