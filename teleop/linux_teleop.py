@@ -262,6 +262,9 @@ def arguments():
                              "it (to compare speed)")
     mirror.add_argument("--no-wrist", action="store_true",
                         help="With --hand-port: fingers only, the hand's wrist servo stays put")
+    mirror.add_argument("--camera-wrist", action="store_true",
+                        help="With --hand-port: turn the wrist by the palm's direction relative to the camera "
+                             "(as before 2026-12-23 14:30) instead of relative to your elbow")
     mirror.add_argument("--fix-wrist", type=int, nargs="?", const=-1, metavar="VALUE",
                         help="With --hand-port: hold the hand's wrist servo at VALUE (0-180, kept inside the "
                              "measured stops; no value = the measured neutral) instead of following the palm")
@@ -493,7 +496,9 @@ def run_mirror(bus, limits, args, stack):
               "No keys needed: once the arm is LIVE, open and close your right hand fully a few "
               "times; the fingers then follow.\n"
               + ("" if args.no_wrist else f"The wrist is held at {wrist_fixed}. " if wrist_fixed is not None
-                 else "The wrist turns with your forearm rotation (palm to camera = one stop, sideways = middle). ")
+                 else "The wrist turns with your forearm rotation"
+                 + (" (palm to camera = one stop, sideways = middle). " if args.camera_wrist else
+                    ": thumb towards the bend of the elbow = middle. Bend the elbow once to start it. "))
               + "If the hand is not tracked, step a little closer.")
     bus.capture(motor_limits, tolerance=25)  # torque off and the arm roughly still
     bus.fast_positions()
@@ -567,7 +572,8 @@ def run_mirror(bus, limits, args, stack):
                                    hand=None if not args.hand_port else dict(
                                        port=args.hand_port, wrist=wrist_on, wrist_cal=wrist_cal, timed_slew=args.timed_hand,
                                        wrist_sign=args.wrist_sign, wrist_gain=args.wrist_gain,
-                                       hand_roi=not args.no_hand_roi, steady=True, wrist_fixed=wrist_fixed))) + "\n")
+                                       hand_roi=not args.no_hand_roi, steady=True, wrist_fixed=wrist_fixed,
+                                       wrist_ref="camera" if args.camera_wrist else "elbow"))) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
           f"mirroring starts by itself. Log: {log_path}")
     from main import parse_args, run
@@ -614,7 +620,7 @@ def run_mirror(bus, limits, args, stack):
     if hand_port is None:
         vision.append("--no-hands")
     else:
-        vision += ["--hand-targets"] + ([] if args.no_hand_roi else ["--hand-roi"])
+        vision += ["--hand-targets"] + (["--camera-wrist"] if args.camera_wrist else []) + ([] if args.no_hand_roi else ["--hand-roi"])
     controller = live
     if hand_port is not None:
         # Own file: the arm log's tools expect one arm row per line.

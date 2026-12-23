@@ -49,6 +49,9 @@ def parse_args(argv=None):
     parser.add_argument("--unified-preview", action="store_true", help="Simulation-only fingers, wrist and arm; O/F/W/Space calibrate, R resets")
     parser.add_argument("--hand-targets", action="store_true",
                         help="Finger and wrist-twist targets for a live hand (O/F/W calibrate); no extra panel")
+    parser.add_argument("--camera-wrist", action="store_true",
+                        help="With --hand-targets: palm rotation relative to the camera (before 2026-12-23) "
+                             "instead of the elbow, for comparison")
     parser.add_argument("--hand-roi", action="store_true",
                         help="Find the right hand in a zoomed crop around the pose's right wrist "
                              "(scans the full frame when lost); needs --arm-tracking")
@@ -219,7 +222,9 @@ def run(args, live=None):
     if args.hand_targets:
         # Live hand control: no keys needed (the operator stands away from the keyboard).
         from auto_hand import AutoFingerRange
+        from palm_angle import PalmAngle
         auto_hand = AutoFingerRange()
+        palm_angle = None if args.camera_wrist else PalmAngle()
 
     with ExitStack() as stack:
         created_paths = []
@@ -462,7 +467,11 @@ def run(args, live=None):
                 if auto_hand is not None:
                     from auto_hand import apply as auto_apply
                     auto_apply(auto_hand, unified, frame["targets"], world,
-                               (frame.get("human_arm") or {}).get("world_points"), timestamp_ms)
+                               (frame.get("human_arm") or {}).get("world_points"), timestamp_ms, palm_angle,
+                               None if landmarks is None else [(p.x * image.shape[1], p.y * image.shape[0])
+                                                               for p in landmarks],
+                               (cap.raw, cap.scale, tuple(getattr(cap.intrinsics, k) for k in
+                                                          ("fx", "fy", "ppx", "ppy"))) if args.realsense else None)
                 target_log.write(json.dumps(frame["targets"], allow_nan=False, separators=(",", ":")) + "\n")
             laps.lap("targets")
             write_csv_frame(writer, frame)
