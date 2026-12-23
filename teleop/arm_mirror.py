@@ -1243,6 +1243,8 @@ class MirrorControl:
 
         skeleton, depth, distance = self.measure(frame) if fresh else (None, {}, None)
         self.view_issue = None if fresh else "Camera frame delayed"
+        if fresh and (frame.get("human_arm") or {}).get("operator") == "other person":
+            self.view_issue = "Someone else in view is ignored. New operator: press R"
         self.depth_status = self.shadow_elbow = self.recovered = None
         reach = mapped_overlap = extension = None
         checked_depth = None

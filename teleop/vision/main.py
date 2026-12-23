@@ -280,6 +280,8 @@ def run(args, live=None):
             from human_arm_view import draw_human_arm_overlay, draw_human_arm_depth
             from elbow_presence import PresenceAudit
             presence_audit = PresenceAudit()
+            from operator_lock import OperatorLock
+            operator_lock = OperatorLock(select_pose)
             pose_options = mp.tasks.vision.PoseLandmarkerOptions(
                 base_options=mp.tasks.BaseOptions(model_asset_path=str(args.pose_model)),
                 running_mode=mp.tasks.vision.RunningMode.VIDEO, num_poses=2,
@@ -399,7 +401,8 @@ def run(args, live=None):
                 # right wrist tells the hand model where to zoom in.
                 hand_finder.start(image, timestamp_ms)
                 pose_result = pose_detector.detect_for_video(mp_image, timestamp_ms)
-                pose_index = select_pose(pose_result)
+                pose_index = operator_lock.choose(pose_result, timestamp_ms / 1000,
+                                                         getattr(live, "zero", None) is not None)
                 laps.lap("pose")
                 result = hand_finder.find(image, None if pose_index is None
                                           else pose_result.pose_landmarks[pose_index], timestamp_ms, mp_image)
@@ -423,7 +426,8 @@ def run(args, live=None):
                 laps.lap("hand_depth")
                 if pose_result is None:
                     pose_result = pose_detector.detect_for_video(mp_image, timestamp_ms)
-                    pose_index = select_pose(pose_result)
+                    pose_index = operator_lock.choose(pose_result, timestamp_ms / 1000,
+                                                         getattr(live, "zero", None) is not None)
                     laps.lap("pose")
                 body_landmarks = None if pose_index is None else pose_result.pose_landmarks[pose_index]
                 depth_args = ((cap.raw, cap.scale,
@@ -434,6 +438,7 @@ def run(args, live=None):
                 # and used by mirror mode for joint angles; logged for offline comparison.
                 world = (pose_result.pose_world_landmarks[pose_index]
                          if pose_index is not None and len(pose_result.pose_world_landmarks) > pose_index else None)
+                frame["human_arm"]["operator"] = operator_lock.state
                 frame["human_arm"]["world_points"] = world_points(world, right_only=args.right_arm_only)
                 if retarget is not None:
                     frame["human_arm"]["robot_arm_preview"] = retarget.update(frame["human_arm"])
