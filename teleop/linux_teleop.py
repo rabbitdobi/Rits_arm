@@ -213,6 +213,8 @@ def arguments():
     lock = commands.add_parser("lock-pose", help="Set the pose joint by joint: turn one by hand, Enter locks it")
     lock.add_argument("--arm-port", required=True)
     lock.add_argument("--order", default="1,2,3,4", help="All four IDs in the order to lock them")
+    go = commands.add_parser("go-pose", help="The arm moves slowly by itself to the start pose and stays there")
+    go.add_argument("--arm-port", required=True)
     for name in ("teach", "release"):
         sub = commands.add_parser(name)
         sub.add_argument("--arm-port", required=True)
@@ -227,6 +229,9 @@ def arguments():
                         help="Max travel each way from the start pose: one value, or four for IDs 1-4 "
                              "(e.g. 90,45,60,45). Default 120; 45 for the base until it is measured "
                              "with ./demo.sh cable-limits. Measured limits always apply as well")
+    mirror.add_argument("--auto-start", action="store_true",
+                        help="The arm moves by itself to the start pose (calibration/start_pose.json or the "
+                             "built-in one) and mirroring starts from there; no hands needed on the arm")
     mirror.add_argument("--absolute", action="store_true",
                         help="Copy actual shoulder/elbow/wrist angles using calibration/robot_zero.json. "
                              "Off by default: with this table-mounted arm a hanging upper arm would "
@@ -380,6 +385,17 @@ def main():
 
                 stack.callback(report_hold, bus, args.arm_port)
                 return lock_pose.run(bus, limits, args.order)
+            if args.command == "go-pose":
+                import go_pose
+                import lock_pose
+
+                if any(bus.read(m, 64) for m in JOINTS):  # TORQUE_ENABLE
+                    raise DemoError("Motors are still locked. Support the arm, run ./demo.sh release, then start again")
+                target, cable = go_pose.load(), cable_limits.load()
+                cable_limits.check_start(target, cable_limits.tighten(limits, cable), cable, inside=25)
+                stack.callback(report_hold, bus, args.arm_port)
+                goals = go_pose.go(bus, limits, target, cable)
+                return lock_pose.run(bus, limits, goals=goals)
             if args.command == "zero":
                 return record_zero(bus, limits, args.output)
             if args.command == "release":
@@ -537,11 +553,16 @@ def run_mirror(bus, limits, args, stack):
           f"(shoulder >= {args.shoulder_board or 'no board limit'}"
           f"{f', down <= {args.shoulder_down_deg:g}' if args.shoulder_down_deg else ''}), "
           f"<= {args.speed_deg:g} deg/s. R recalibrates for a new operator.")
-    input("Clear the arm's path, keep the power cutoff ready, hold the arm still in a raised\n"
-          "start pose, then press Enter to lock the motors there (Ctrl+C cancels): ")
+    if args.auto_start:
+        import go_pose
+
+        pose = go_pose.load()
+    else:
+        input("Clear the arm's path, keep the power cutoff ready, hold the arm still in a raised\n"
+              "start pose, then press Enter to lock the motors there (Ctrl+C cancels): ")
+        # ~2 degrees: the operator is holding the arm by hand at this moment.
+        pose = bus.positions()
     stack.callback(report_hold, bus, args.arm_port)
-    # ~2 degrees: the operator is holding the arm by hand at this moment.
-    pose = bus.positions()
     # enable() accepts 25 counts of drift after this reading: stay that far inside.
     cable_limits.check_start(pose, limits, cable, inside=25)
     floor = args.shoulder_floor
@@ -553,7 +574,8 @@ def run_mirror(bus, limits, args, stack):
                         "raise the upper arm (about 1050-1200) and start again. Mirror cancelled.")
     if floor is not None and not limits[2][0] <= floor <= min(pose[2], limits[2][1]):
         raise DemoError("Shoulder floor outside limits or above current position. Mirror cancelled.")
-    goal = bus.enable(pose, motor_limits, tolerance=25)
+    goal = (go_pose.go(bus, motor_limits, pose, cable) if args.auto_start
+            else bus.enable(pose, motor_limits, tolerance=25))
     if args.absolute:
         # Absolute targets do not use the range around the start; keep it for unmeasured joints.
         limits = cable_limits.fallback(limits, cable, goal, args.range_deg)

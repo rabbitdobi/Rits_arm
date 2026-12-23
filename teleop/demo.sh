@@ -168,6 +168,11 @@ PY
         shift
         python linux_teleop.py lock-pose --arm-port "$ARM" "$@"
         ;;
+    go-pose)
+        # The arm moves by itself, slowly, to the start pose and stays locked there.
+        need_port "$ARM"
+        python linux_teleop.py go-pose --arm-port "$ARM"
+        ;;
     zero)
         need_port "$ARM"
         python linux_teleop.py zero --arm-port "$ARM"
@@ -339,6 +344,8 @@ Usage: ./demo.sh <step>
            again after moving a cable; --joints 1,3 to limit other joints too)
   lock-pose  set the pose joint by joint: turn one by hand, Enter locks it, then the next;
            with all four locked the arm holds itself (e.g. for a photo)
+  go-pose  THE ARM MOVES BY ITSELF, slowly, to the start pose and stays there
+           (mirror-hand --auto-start does the same and then starts mirroring)
   zero     record the robot's straight-arm pose once: mirror then copies actual angles
   mirror   copy your right arm's joint angles to the robot (no teach)
            extra options pass through, e.g. ./demo.sh mirror --joints 1 --signs -1,1,1,1

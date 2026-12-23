@@ -121,10 +121,12 @@ def save(pose, path=PATH):
                                     pose={str(m): v for m, v in pose.items()}), indent=2) + "\n", encoding="utf-8")
 
 
-def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monotonic):
-    if any(bus.read(m, TORQUE_ENABLE) for m in JOINTS):
+def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monotonic, goals=None):
+    """goals: the pose the motors already hold (after go-pose); then only hold, correct or loosen."""
+    if goals is None and any(bus.read(m, TORQUE_ENABLE) for m in JOINTS):
         raise DemoError("Some motors are still locked. Support the arm, run ./demo.sh release, then start again")
     lock = PoseLock(bus, limits, cable_limits.load(), clock)
+    lock.goals = {m: goals[m] for m in order} if goals else {}
     print("\nSet the arm one joint at a time. Support the arm until all four joints are locked.\n"
           "  Enter     lock the joint shown\n"
           "  b Enter   back: loosen the joint locked last (support the arm first)\n"
@@ -148,7 +150,8 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monot
                     print(f"  ID {j:03} {JOINTS[j]:<11} {pose[j]:>5}" + (f"   {note}" if note else ""))
                 print("============================================\n"
                       f"Saved {path.name}. Let go slowly; now take the photo.\n"
-                      "Enter = finish and loosen the arm,  b Enter = correct the last joint")
+                      "Enter = finish and loosen the arm,  b Enter = correct the last joint,\n"
+                      "s Enter = make this the start pose for --auto-start")
             load = abs((data.get(2) or {}).get("current_ma") or 0.0)
             line = (f"holding   shoulder {pose[2]}  load {load:.0f} mA"
                     + ("   TOO HEAVY: lowering slowly, support it" if lock.tired else ""))
@@ -161,6 +164,16 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monot
             if lock.goals:
                 m = lock.unlock_last()
                 print(f"ID {m:03} {JOINTS[m]} is loose again")
+        elif text == "s" and not waiting:
+            import go_pose
+
+            try:
+                go_pose.refuse(lock.goals, limits)
+            except DemoError as why:
+                print(f"NOT saved. {why}")
+                continue
+            save(lock.goals, path.with_name("start_pose.json"))
+            print(f"Saved as the start pose: {dict(sorted(lock.goals.items()))}")
         elif text:
             print("Press Enter alone to go on, or b to go back")
         elif waiting:
