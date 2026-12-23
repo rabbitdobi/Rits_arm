@@ -73,6 +73,21 @@ class DashboardTests(unittest.TestCase):
         self.r.run([self.frame])
         self.assertIn("Elbow uncertain. Move it away from your torso", self.render())
 
+    def test_hand_panel(self):
+        self.r.run([self.frame] * 18)
+        c = self.r.c
+        c.hand_status = "HAND LIVE 180,120,30,0,0 | wrist 180 (fixed)"
+        text = self.render()
+        self.assertIn("FINGERS LIVE", text)
+        self.assertIn("Pinky", text)
+        c.hand_status = "HAND LOW, raise your arm 180,120,90,90,90 | wrist 180 (fixed)"
+        self.assertIn("HAND LOW - RAISE YOUR ARM", self.render())
+        c.hand_status = "HAND | open and close your hand a few times (thumb, index, middle, ring, pinky)"
+        self.assertIn("pinky)", " ".join(self.render()))             # was cut off
+        for odd in (None, "", 5, "HAND LIVE 1,2,x", "HAND LOW", "something new", "y" * 200):
+            c.hand_status = odd
+            self.render()
+
     def test_sources_and_limits(self):
         self.r.run([self.frame] * 18)
         c = self.r.c

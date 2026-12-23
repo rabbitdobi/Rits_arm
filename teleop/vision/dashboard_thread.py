@@ -52,13 +52,8 @@ def draw(job):
         image = image.copy()
         cv2.rectangle(image, (x0, y0), (x0 + side, y0 + side), colour, 2)
     live = job["live"]
-    out = render_mirror(image, job["arm"], live, job["fps"], job["elapsed_ms"],
-                        job["filtered"], job["view"], job["recording"])
-    if live.hand_status:
-        # Right panel, under the Depth/Range line.
-        cv2.putText(out, live.hand_status[:62], (665, 538),
-                    cv2.FONT_HERSHEY_SIMPLEX, .44, (120, 230, 120), 1, cv2.LINE_AA)
-    return out
+    return render_mirror(image, job["arm"], live, job["fps"], job["elapsed_ms"],
+                         job["filtered"], job["view"], job["recording"])
 
 
 STALE_S = 2.0   # no new picture for this long while frames are waiting: the view is not live
