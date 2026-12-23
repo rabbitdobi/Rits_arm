@@ -389,8 +389,6 @@ def main():
                 import go_pose
                 import lock_pose
 
-                if any(bus.read(m, 64) for m in JOINTS):  # TORQUE_ENABLE
-                    raise DemoError("Motors are still locked. Support the arm, run ./demo.sh release, then start again")
                 target, cable = go_pose.load(), cable_limits.load()
                 cable_limits.check_start(target, cable_limits.tighten(limits, cable), cable, inside=25)
                 stack.callback(report_hold, bus, args.arm_port)
@@ -469,7 +467,12 @@ def run_mirror(bus, limits, args, stack):
     motor_limits, limits = limits, cable_limits.tighten(limits, cable)
     if args.range_deg is None:
         args.range_deg = cable_limits.default_ranges(cable)
-    if any(bus.read(motor, 64) for motor in JOINTS):  # TORQUE_ENABLE
+    held = False
+    if args.auto_start:
+        import go_pose
+
+        held = go_pose.locked(bus)    # e.g. straight from go-pose or the last run: go on from there
+    elif any(bus.read(motor, 64) for motor in JOINTS):  # TORQUE_ENABLE
         raise DemoError("Motors are still locked from the last run. Support the arm, run "
                         "./demo.sh release (press Enter), then start again")
     # Prove the camera delivers frames before locking the motors, so a missing or stuck
@@ -531,13 +534,17 @@ def run_mirror(bus, limits, args, stack):
                  + (" (palm to camera = one stop, sideways = middle). " if args.camera_wrist else
                     " relative to the elbow. Bend the elbow once to start it. "))
               + "If the hand is not tracked, step a little closer.")
-    bus.capture(motor_limits, tolerance=25)  # torque off and the arm roughly still
+    if held:
+        stack.callback(report_hold, bus, args.arm_port)
+        bus.torque_may_be_on = True
+    else:
+        bus.capture(motor_limits, tolerance=25)  # torque off and the arm roughly still
     bus.fast_positions()
     volts = [x["voltage_v"] for x in (bus.telemetry or {}).values()]
     if volts:
         print(f"Motor supply: {min(volts):.1f} V")
-        if min(volts) < 11.0:
-            raise DemoError(f"Motor supply is only {min(volts):.1f} V without load: charge the Kobuki battery "
+        if min(volts) < (10.6 if held else 11.0):    # a locked arm already draws current
+            raise DemoError(f"Motor supply is only {min(volts):.1f} V: charge the Kobuki battery "
                             "or check the power cable. Mirror cancelled.")
         if min(volts) < 11.6:
             print("That is low without load: the battery may be nearly empty. Expect pauses.")
@@ -554,15 +561,14 @@ def run_mirror(bus, limits, args, stack):
           f"{f', down <= {args.shoulder_down_deg:g}' if args.shoulder_down_deg else ''}), "
           f"<= {args.speed_deg:g} deg/s. R recalibrates for a new operator.")
     if args.auto_start:
-        import go_pose
-
         pose = go_pose.load()
     else:
         input("Clear the arm's path, keep the power cutoff ready, hold the arm still in a raised\n"
               "start pose, then press Enter to lock the motors there (Ctrl+C cancels): ")
         # ~2 degrees: the operator is holding the arm by hand at this moment.
         pose = bus.positions()
-    stack.callback(report_hold, bus, args.arm_port)
+    if not held:
+        stack.callback(report_hold, bus, args.arm_port)
     # enable() accepts 25 counts of drift after this reading: stay that far inside.
     cable_limits.check_start(pose, limits, cable, inside=25)
     floor = args.shoulder_floor

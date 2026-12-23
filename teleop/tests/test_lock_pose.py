@@ -69,7 +69,7 @@ class LockPoseTests(unittest.TestCase):
 
     def test_locks_one_after_the_other_then_releases(self):
         bus = Bus()
-        result, text = self.go(bus, [None, "", "", "", "", None, "", ""])
+        result, text = self.go(bus, [None, "", "", "", "", None, "r", ""])
         self.assertEqual(result, 0)
         self.assertEqual([sum(s.values()) for s in self.seen], [0, 0, 1, 2, 3, 4, 4, 4])
         self.assertEqual(self.saved, {"1": 1950, "2": 1150, "3": 1650, "4": 450})
@@ -81,27 +81,42 @@ class LockPoseTests(unittest.TestCase):
 
     def test_locks_where_the_joint_is_when_enter_is_pressed(self):
         bus = Bus()
-        self.go(bus, [lambda: bus.pose.update({1: 1800}), "", "", "", "", "", ""])
+        self.go(bus, [lambda: bus.pose.update({1: 1800}), "", "", "", "", "r", ""])
         self.assertEqual(bus.goal[1], 1800)
+
+    def test_only_r_loosens_a_locked_arm(self):
+        bus = Bus()
+        _, text = self.go(bus, ["", "", "", "", "", "", "x", "2", "r", "n", None, "q"])
+        self.assertEqual(sum(bus.torque.values()), 4)       # Enter, x, 2 (no menu) and r-n changed nothing
+        self.assertIn("stays locked", text)
+        self.assertNotIn("start mirroring", text)
+
+    def test_menu_goes_on_to_mirroring_with_the_arm_locked(self):
+        for key, code in (("2", lp.MIRROR_FIXED), ("3", lp.MIRROR_FOLLOW)):
+            bus = Bus()
+            with patch.dict("os.environ", {"ARM_MENU": "1"}):
+                result, text = self.go(bus, ["", "", "", "", key])
+            self.assertEqual((result, sum(bus.torque.values())), (code, 4))
+            self.assertIn("start mirroring", text)
 
     def test_back_loosens_only_the_last_joint(self):
         bus = Bus()
-        self.go(bus, ["", "", "b", None, "", "", "", "", ""])
+        self.go(bus, ["", "", "b", None, "", "", "", "r", ""])
         self.assertEqual(self.seen[3], {1: 1, 2: 0, 3: 0, 4: 0})
 
     def test_joint_past_its_mark_is_not_locked(self):
         bus = Bus(j4=-64)
-        _, text = self.go(bus, ["", "", "", "", lambda: bus.pose.update({4: 440}), "", "", ""])
+        _, text = self.go(bus, ["", "", "", "", lambda: bus.pose.update({4: 440}), "", "r", ""])
         self.assertIn("NOT locked", text)
         self.assertEqual(bus.goal[4], 440)
 
     def test_warns_when_mirror_would_refuse_the_pose(self):
-        _, text = self.go(Bus(j2=834, j3=1003), ["", "", "", "", "", ""])
+        _, text = self.go(Bus(j2=834, j3=1003), ["", "", "", "", "r", ""])
         self.assertIn("mirror needs 850", text)
         self.assertIn("mirror needs 1525", text)
 
     def test_order(self):
-        self.go(Bus(), ["", None, "", "", "", "", ""], order=(4, 3, 2, 1))
+        self.go(Bus(), ["", None, "", "", "", "r", ""], order=(4, 3, 2, 1))
         self.assertEqual(self.seen[1], {1: 0, 2: 0, 3: 0, 4: 1})
         with patch.object(sys, "argv", ["x", "lock-pose", "--arm-port", "p", "--order", "4,3,2,1"]):
             self.assertEqual(lt.arguments().order, (4, 3, 2, 1))

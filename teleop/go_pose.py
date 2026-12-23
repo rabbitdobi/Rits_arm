@@ -10,7 +10,8 @@ from pathlib import Path
 from arm_mirror import LIFT_STRAIN_MA, LIFT_STRAIN_S, SHOULDER_BOARD_COUNTS, STALL_LIGHT_COUNTS
 from cable_limits import REQUIRED
 from lock_pose import typed
-from xm430_arm_demo import JOINTS, PROFILE_ACCELERATION, PROFILE_VELOCITY, DemoError
+from xm430_arm_demo import (GOAL_POSITION, JOINTS, PROFILE_ACCELERATION, PROFILE_VELOCITY, TORQUE_ENABLE,
+                            DemoError)
 
 PATH = Path(__file__).resolve().parent / "calibration" / "start_pose.json"
 # Bench 2026-12-23 15:20: forearm and hand up, shoulder load only 167 mA.
@@ -22,6 +23,7 @@ GAP_OTHER = 70
 MAX_MA = 1300
 STUCK_S = 0.5
 LOWEST_SHOULDER = SHOULDER_BOARD_COUNTS + 50   # a start pose must be clear of the table
+THERE = 45                 # counts: closer than this to the target, nothing has to move
 ARRIVED = 60               # counts; the shoulder rests a little below its goal
 
 
@@ -114,6 +116,22 @@ def move(bus, start, target, key=typed, clock=time.monotonic):
         raise
 
 
+def holding(goal, present):
+    """Goals that keep every joint where it is. The shoulder keeps a normal push, or it would drop."""
+    hold = {m: goal[m] if abs(goal[m] - present[m]) <= STALL_LIGHT_COUNTS else present[m] for m in goal}
+    if goal[2] > present[2]:
+        hold[2] = min(goal[2], present[2] + STALL_LIGHT_COUNTS)
+    return hold
+
+
+def locked(bus):
+    """True if all four motors are locked, False if all are loose; a mixture is an error."""
+    on = [bool(bus.read(m, TORQUE_ENABLE)) for m in JOINTS]
+    if any(on) and not all(on):
+        raise DemoError("Only some motors are locked. Support the arm, run ./demo.sh release, then start again")
+    return all(on)
+
+
 def hold_here(bus, goal, present):
     """Command every motor to stay where it is and read it back. True if confirmed."""
     for _ in range(3):
@@ -121,10 +139,7 @@ def hold_here(bus, goal, present):
             present = bus.fast_positions()
         except Exception:  # noqa: BLE001 - still send the stop with the last reading
             pass
-        # The shoulder keeps a normal holding push, or it would drop a little.
-        hold = {m: goal[m] if abs(goal[m] - present[m]) <= STALL_LIGHT_COUNTS else present[m] for m in goal}
-        if goal[2] > present[2]:
-            hold[2] = min(goal[2], present[2] + STALL_LIGHT_COUNTS)
+        hold = holding(goal, present)
         try:
             bus.send_pose(hold)
             bus.verify_hold(hold)
@@ -135,8 +150,15 @@ def hold_here(bus, goal, present):
 
 
 def go(bus, limits, target, cable=None, key=typed, ask=input, clock=time.monotonic):
-    """Lock the arm where it lies and move it to `target`. Returns the goals; motors stay locked."""
-    refuse(target, limits, bus.positions(), cable)
+    """Move the arm to `target` from where it lies or is locked. Returns the goals; motors stay locked."""
+    now, held = bus.positions(), locked(bus)
+    refuse(target, limits, now, cable)
+    if held:
+        bus.torque_may_be_on = True
+        goals = {m: bus.read(m, GOAL_POSITION, 4) for m in JOINTS}
+        if all(abs(goals[m] - target[m]) <= THERE and abs(now[m] - target[m]) <= ARRIVED for m in JOINTS):
+            print("  already in the start pose, motors locked")
+            return goals
     print("\nThe arm now moves BY ITSELF to the start pose: "
           + ", ".join(f"{m:03} {target[m]}" for m in JOINTS) + ".\n"
           "It folds up first and turns last. Clear the space around it and above it (laptop, bottles,\n"
@@ -144,7 +166,11 @@ def go(bus, limits, target, cable=None, key=typed, ask=input, clock=time.monoton
     ask("Press Enter to start; Enter again stops it at once (Ctrl+C cancels): ")
     pose = bus.positions()
     refuse(target, limits, pose, cable)
-    start = bus.enable(pose, limits, tolerance=25)
+    if held:
+        start = holding({m: bus.read(m, GOAL_POSITION, 4) for m in JOINTS}, pose)
+        bus.send_pose(start)
+    else:
+        start = bus.enable(pose, limits, tolerance=25)
     goal = move(bus, start, target, key, clock)
     print("  start pose reached, motors locked")
     return goal

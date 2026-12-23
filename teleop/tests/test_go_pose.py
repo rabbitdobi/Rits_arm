@@ -60,6 +60,28 @@ class GoPoseTests(unittest.TestCase):
             self.assertLessEqual(max(abs(a[m] - b[m]) for m in a), 21)     # 12 deg/s, 0.15 s at most
         self.assertLess(arm.now, 25)
 
+    def test_goes_on_from_a_locked_arm(self):
+        arm = Arm()
+        self.go(arm)
+        arm.enable = None                                   # a locked arm must not be locked again
+        count, asked = len(arm.sent), []
+        with redirect_stdout(io.StringIO()):
+            again = lambda: gp.go(arm, LIMITS, dict(gp.DEFAULT), {}, arm.tick, asked.append, lambda: arm.now)
+            self.assertEqual(again(), gp.DEFAULT)
+            self.assertEqual((len(arm.sent), asked), (count, []))    # already there: nothing moves, no question
+            arm.pose.update({1: 1700, 2: 900, 3: 1550})     # where a mirror run ended
+            arm.goal.update({1: 1700, 2: 960, 3: 1550})
+            self.assertEqual(again(), gp.DEFAULT)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(arm.sent[count][2], 934)           # normal holding push, no drop
+        self.assertAlmostEqual(arm.pose[1], 1953, delta=30)
+
+    def test_partly_locked_is_refused(self):
+        arm = Arm()
+        arm.torque[2] = 1
+        with self.assertRaisesRegex(DemoError, "Only some"):
+            self.go(arm)
+
     def test_lifts_before_it_turns(self):
         arm = Arm()
         self.go(arm)
@@ -150,7 +172,7 @@ class GoPoseTests(unittest.TestCase):
     def test_hold_menu_after_moving_saves_and_loosens(self):
         arm = Arm()
         goals = self.go(arm)
-        keys = iter([None, "s", "", ""])
+        keys = iter([None, "s", "r", ""])
         with tempfile.TemporaryDirectory() as d, redirect_stdout(io.StringIO()), \
                 patch.object(lp.cable_limits, "load", return_value={}):
             lp.run(arm, LIMITS, key=lambda _: next(keys), path=Path(d) / "p.json", goals=goals)

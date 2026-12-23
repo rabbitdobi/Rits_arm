@@ -50,9 +50,26 @@ class MenuTests(unittest.TestCase):
         bad = state(error=2, locked=True)
         ran, _ = self.use(["1", "q"], [bad, bad, state(), state()])
         self.assertEqual(ran, [("reboot-motors",), ("go-pose",)])
-        held = state(locked=True)
-        ran, _ = self.use(["2", "q"], [held, held, held, state(), state()])
-        self.assertEqual([r[0] for r in ran], ["release", "mirror-hand"])
+
+    def test_locked_arm_goes_on_without_release(self):
+        ran, text = self.use(["2", "1", "q"], [state(locked=True, volts=10.8)])
+        self.assertEqual([r[0] for r in ran], ["mirror-hand", "go-pose"])
+        self.assertIn("HOLDING", text)
+        ran, _ = self.use(["4", "q"], [state(locked=True)] * 3 + [state()])
+        self.assertEqual([r[0] for r in ran], ["release", "lock-pose"])     # by hand needs a loose arm
+        part = state()
+        part[2]["torque"] = 1
+        ran, _ = self.use(["1", "q"], [part, part, part, state()])
+        self.assertEqual([r[0] for r in ran], ["release", "go-pose"])
+
+    def test_mirroring_chosen_while_holding(self):
+        for code, options in ((12, ("--fix-wrist", "0")), (13, ())):
+            ran = []
+            with redirect_stdout(io.StringIO()), patch.object(menu.cable_limits, "load", return_value=CABLE):
+                m = menu.Menu("p", lambda _: "1", lambda *a: ran.append(a) or (code if a[0] == "go-pose" else 0),
+                              lambda _: state(), Path("/nonexistent/x.json"))
+                m.once()
+            self.assertEqual(ran, [("go-pose",), ("mirror-hand", "--auto-start", *options)])
 
     def test_no_start_while_a_problem_remains(self):
         for s, word in ((state(j4=-64), "0/4095"), (state(j1=2600), "cable limits"), (state(volts=10.4), "charge"),
@@ -70,7 +87,7 @@ class MenuTests(unittest.TestCase):
     def test_a_failed_release_does_not_go_on(self):
         with redirect_stdout(io.StringIO()):
             m = menu.Menu("p", None, lambda *a: 1, lambda _: state(locked=True), Path("/nonexistent/x.json"))
-            self.assertFalse(m.prepare(CABLE))
+            self.assertFalse(m.prepare(CABLE, by_hand=True))
 
     def test_plain_steps_and_quit_note(self):
         ran, text = self.use(["r", "b", "u", "", "x", "q"], [state(locked=True)])

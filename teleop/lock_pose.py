@@ -6,6 +6,7 @@ moves by itself, with one exception: a shoulder that carries too much for too lo
 """
 import json
 import math
+import os
 import select
 import sys
 import time
@@ -17,6 +18,7 @@ from arm_mirror import (EFFORT_S, SHOULDER_BOARD_COUNTS, STALL_LIGHT_COUNTS, TIR
 from xm430_arm_demo import (GOAL_POSITION, JOINTS, PROFILE_ACCELERATION, PROFILE_VELOCITY, STATUS_RETURN_LEVEL,
                             TORQUE_ENABLE, DemoError)
 
+MIRROR_FIXED, MIRROR_FOLLOW = 12, 13    # exit codes: the menu goes on to mirroring, the arm stays locked
 PATH = Path(__file__).resolve().parent / "calibration" / "locked_pose.json"
 HINTS = {1: "", 2: "about 1100-1200", 3: "about 1600-1700", 4: "about 400-500"}
 SLIP = 25          # counts a joint may move while it is being locked, about 2 deg
@@ -121,16 +123,23 @@ def save(pose, path=PATH):
                                     pose={str(m): v for m, v in pose.items()}), indent=2) + "\n", encoding="utf-8")
 
 
-def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monotonic, goals=None):
-    """goals: the pose the motors already hold (after go-pose); then only hold, correct or loosen."""
+def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monotonic, goals=None,
+        menu=None):
+    """goals: the pose the motors already hold (after go-pose). menu: started from the menu, which can go on
+    to mirroring. Only r loosens the arm; Enter never does once all joints are locked."""
+    menu = bool(os.environ.get("ARM_MENU")) if menu is None else menu
+    choices = ("  2 Enter   start mirroring, wrist fixed      3 Enter   start mirroring, wrist follows\n" if menu else "") + (
+        "  s Enter   save this as the start pose        b Enter   correct the last joint\n"
+        "  r Enter   loosen the arm                     q Enter   leave, the arm stays locked")
     if goals is None and any(bus.read(m, TORQUE_ENABLE) for m in JOINTS):
         raise DemoError("Some motors are still locked. Support the arm, run ./demo.sh release, then start again")
     lock = PoseLock(bus, limits, cable_limits.load(), clock)
     lock.goals = {m: goals[m] for m in order} if goals else {}
-    print("\nSet the arm one joint at a time. Support the arm until all four joints are locked.\n"
-          "  Enter     lock the joint shown\n"
-          "  b Enter   back: loosen the joint locked last (support the arm first)\n"
-          "  Ctrl+C    leave; locked joints stay locked until ./demo.sh release\n")
+    if not goals:
+        print("\nSet the arm one joint at a time. Support the arm until all four joints are locked.\n"
+              "  Enter     lock the joint shown\n"
+              "  b Enter   back: loosen the joint locked last (support the arm first)\n"
+              "  Ctrl+C    leave; locked joints stay locked until ./demo.sh release\n")
     shown = False
     while True:
         waiting = [m for m in order if m not in lock.goals]
@@ -149,9 +158,7 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monot
                     note = lock.advice(j, pose[j])
                     print(f"  ID {j:03} {JOINTS[j]:<11} {pose[j]:>5}" + (f"   {note}" if note else ""))
                 print("============================================\n"
-                      f"Saved {path.name}. Let go slowly; now take the photo.\n"
-                      "Enter = finish and loosen the arm,  b Enter = correct the last joint,\n"
-                      "s Enter = make this the start pose for --auto-start")
+                      "The arm holds itself. If you support it, let go slowly.\n" + choices)
             load = abs((data.get(2) or {}).get("current_ma") or 0.0)
             line = (f"holding   shoulder {pose[2]}  load {load:.0f} mA"
                     + ("   TOO HEAVY: lowering slowly, support it" if lock.tired else ""))
@@ -174,15 +181,21 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monot
                 continue
             save(lock.goals, path.with_name("start_pose.json"))
             print(f"Saved as the start pose: {dict(sorted(lock.goals.items()))}")
-        elif text:
-            print("Press Enter alone to go on, or b to go back")
+        elif text and waiting:
+            print("Press Enter alone to lock this joint, or b to go back")
         elif waiting:
             try:
                 print(f"  locked ID {m:03} {JOINTS[m]} at {lock.lock(m)}")
             except ValueError as why:
                 print(f"  NOT locked, ID {m:03} {why}")
+        elif text in ("2", "3") and menu:
+            return MIRROR_FIXED if text == "2" else MIRROR_FOLLOW
+        elif text == "q":
+            return 0
+        elif text != "r":
+            print("The arm stays locked. Choose:\n" + choices)
         else:
-            print("Support the arm with both hands, then press Enter to loosen all joints: ")
+            print("Support the arm with both hands, then press Enter to loosen it (n Enter = no): ")
             while (text := key(POLL_S)) is None:
                 lock.read()
             if text:

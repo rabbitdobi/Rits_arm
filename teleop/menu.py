@@ -12,12 +12,14 @@ from pathlib import Path
 
 import cable_limits
 import go_pose
+from lock_pose import MIRROR_FIXED, MIRROR_FOLLOW
 from xm430_arm_demo import (ERROR_BITS, HARDWARE_ERROR, JOINTS, PRESENT_POSITION, PRESENT_VOLTAGE, TORQUE_ENABLE,
                             ArmBus, DemoError)
 
 HERE = Path(__file__).resolve().parent
 SETTINGS = HERE / "calibration" / "menu.json"
 LOW_VOLTS, WEAK_VOLTS = 11.0, 11.6      # below the first, mirroring refuses to start
+LOW_VOLTS_HELD = 10.6                    # the same with the arm locked: it already draws current
 KEYS = """
   1  go to the start pose        THE ARM MOVES BY ITSELF
   2  mirror, wrist fixed at {wrist:<3}  THE ARM MOVES BY ITSELF, then follows you (cup)
@@ -62,8 +64,8 @@ def problems(state, cable, limits=None):
             names = ", ".join(n for bit, n in ERROR_BITS.items() if s["error"] & bit) or "unknown"
             out.append(("error", f"ID {m:03} {JOINTS[m]}: {names} error. Support the arm, then b (reboot)"))
     locked = [m for m, s in state.items() if s["torque"]]
-    if locked:
-        out.append(("locked", f"locked: {', '.join(JOINTS[m] for m in locked)}. Support the arm, then r (release)"))
+    if locked and len(locked) < len(state):
+        out.append(("locked", f"only partly locked: {', '.join(JOINTS[m] for m in locked)}. Support the arm, then r (release)"))
     for m, s in state.items():
         if not 0 <= s["pos"] <= 4095:
             out.append(("position", f"ID {m:03} {JOINTS[m]}: {s['pos']} is past the 0/4095 mark. Bend it back by "
@@ -72,7 +74,7 @@ def problems(state, cable, limits=None):
             out.append(("position", f"ID {m:03} {JOINTS[m]}: {s['pos']} is outside its cable limits "
                                     f"{cable[m][0]}..{cable[m][1]}. Turn it back by hand"))
     volts = min(s["volts"] for s in state.values())
-    if volts < LOW_VOLTS:
+    if volts < (LOW_VOLTS_HELD if locked else LOW_VOLTS):
         out.append(("supply", f"supply only {volts:.1f} V: charge the Kobuki battery"))
     return out
 
@@ -88,7 +90,8 @@ def show(state, cable):
     for _, text in found:
         print(f"  !! {text}")
     if not found:
-        print("  READY")
+        print("  HOLDING: all joints are locked. 1, 2, 3 go on from here; r loosens the arm"
+              if all(s["torque"] for s in state.values()) else "  READY")
 
 
 def load_wrist(path=SETTINGS):
@@ -116,7 +119,7 @@ class Menu:
                 break
             except KeyboardInterrupt:
                 continue                    # the step got it too and stops the arm itself
-        print(f"--- {args[0]} " + ("done" if code == 0 else f"ended with code {code}, see above"))
+        print(f"--- {args[0]} " + ("done" if code in (0, MIRROR_FIXED, MIRROR_FOLLOW) else f"ended with code {code}, see above"))
         return code
 
     def prepare(self, cable, by_hand=False):
@@ -127,7 +130,8 @@ class Menu:
             state = self.look(self.port)
             if isinstance(state, str):
                 break
-            if any(k == kind for k, _ in problems(state, cable)):
+            on = by_hand and kind == "locked" and any(s["torque"] for s in state.values())
+            if on or any(k == kind for k, _ in problems(state, cable)):
                 show(state, cable)
                 print(f"  First: {command}. It asks you to support the arm.")
                 if self.run(command):
@@ -165,7 +169,11 @@ class Menu:
         steps = {"r": "release", "b": "reboot-motors", "u": "upload"}
         if key in moves:
             if self.prepare(cable, by_hand=key == "4"):
-                self.run(*moves[key])
+                code = self.run(*moves[key])
+                # 2 or 3 was chosen while the arm was held: go on without loosening it.
+                follow = {MIRROR_FIXED: "2", MIRROR_FOLLOW: "3"}.get(code)
+                if follow and key in "14":
+                    self.run(*moves[follow])
         elif key in steps:
             self.run(steps[key])
         elif key == "w":

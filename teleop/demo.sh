@@ -52,7 +52,7 @@ fi
 case "$step" in
     menu)
         # State of the arm and all everyday steps in one window.
-        export ARM HAND
+        export ARM HAND ARM_MENU=1
         python menu.py "$ARM"
         ;;
     migrate)
