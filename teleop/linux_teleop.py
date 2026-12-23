@@ -556,8 +556,8 @@ def run_mirror(bus, limits, args, stack):
         time.sleep(2)  # Opening the port resets the Uno: fingers open, wrist centred.
         hello = hand_port.read(hand_port.in_waiting or 1)
         print(f"Hand on {args.hand_port}: {'READY' if b'READY' in hello else 'connected (no READY seen)'}. "
-              "No keys needed: once the arm is LIVE, open and close your right hand fully a few "
-              "times; the fingers then follow.\n"
+              "No keys needed: the fingers follow as soon as the arm is LIVE. Open and close your right "
+              "hand fully a few times; they then use your own range.\n"
               + ("" if args.no_wrist else f"The wrist is held at {wrist_fixed}. " if wrist_fixed is not None
                  else "The wrist turns with your forearm rotation"
                  + (" (palm to camera = one stop, sideways = middle). " if args.camera_wrist else

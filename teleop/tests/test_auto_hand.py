@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
-from auto_hand import AutoFingerRange, apply, forearm_twist
+from auto_hand import START_FIST, START_OPEN, AutoFingerRange, apply, forearm_twist
 
 
 def arm(wrist=(0.3, -0.25, 0.0), elbow=(0.3, 0.05, 0.0), vis=0.9):
@@ -102,11 +102,63 @@ class Range(unittest.TestCase):
     def test_learns_after_open_and_close(self):
         u, a = NS(calibration={}), AutoFingerRange()
         self.feed(a, u, [1.8] * 40)
-        self.assertEqual(u.calibration, {})
         self.assertIn("open and close", a.status)
         self.feed(a, u, [0.8] * 40, start=2000)
+        self.assertEqual(a.status, "fingers calibrated automatically")
+        self.feed(a, u, [0.8] * 150, start=3400)             # the new range comes in within seconds
         self.assertGreater(u.calibration["open"][0], 1.7)
         self.assertLess(u.calibration["fist"][0], 0.9)
+
+    def test_fingers_follow_from_the_first_frame(self):
+        """18:05 run: nothing moved for 43 s, until every finger had shown its range."""
+        for features, low, high in ((START_OPEN, 1, 1), (START_FIST, 0, 0), (np.add(START_OPEN, START_FIST) / 2, .4, .6)):
+            u, a = NS(calibration={}), AutoFingerRange()
+            a.update(u, targets(list(features)), 0)
+            part = (np.array(features) - u.calibration["fist"]) / (u.calibration["open"] - u.calibration["fist"])
+            self.assertTrue(np.all(part >= low) if low else np.all(part <= .01))
+            self.assertTrue(np.all(part <= high) if high < 1 else True)
+
+    def test_half_closed_hand_is_not_taken_for_a_fist(self):
+        u, a = NS(calibration={}), AutoFingerRange()
+        self.feed(a, u, ([1.8] * 45 + [1.4] * 45) * 6)       # 0.4: enough for the learner until 2026-12-23
+        self.assertFalse(a.own[1:].any())
+        self.assertLess(u.calibration["fist"][1], 1.0)
+
+    def test_each_finger_changes_to_the_operators_own_range(self):
+        u, a = NS(calibration={}), AutoFingerRange()
+        for i in range(400):
+            v = [1.5, 1.5, 1.5, 1.5, 1.6] if i // 45 % 2 else [.7, .7, .7, .7, 1.6]     # small hand, stiff pinky
+            a.update(u, targets(v), 33 * i)
+        self.assertEqual(a.own.tolist(), [True] * 4 + [False])
+        self.assertIn("(pinky)", a.status)
+        self.assertLess(u.calibration["open"][1], 1.5)
+        self.assertGreater(u.calibration["open"][4], 1.5)
+
+    def test_a_still_finger_does_not_jump_when_the_range_changes(self):
+        from unified_control import UnifiedController
+        u, a = UnifiedController(), AutoFingerRange()
+        part = lambda v: float(np.clip((v - u.calibration["fist"][1]) / (u.calibration["open"][1] - u.calibration["fist"][1]), 0, 1)) * 180
+        last, steps = None, []
+        for i in range(500):
+            v = .7 + .8 * min(1, i / 60)                    # one sweep to 1.5, then still
+            a.update(u, targets([v] * 5), 66 * i)
+            if i > 62:
+                now = part(1.5)
+                steps += [] if last is None else [abs(now - last)]
+                last = now
+        self.assertTrue(a.own[1])
+        self.assertGreater(last, 170)
+        self.assertLess(max(steps), 8)
+
+    def test_new_operator_starts_from_the_usual_range(self):
+        from unified_control import UnifiedController
+        u, a = UnifiedController(), AutoFingerRange()
+        self.feed(a, u, ([2.3] * 45 + [.7] * 45) * 6)
+        self.assertGreater(u.calibration["open"][1], 2.1)
+        a.new_operator(u)
+        self.feed(a, u, [1.8], start=30000)
+        self.assertLess(u.calibration["open"][1], 1.85)
+        self.assertFalse(a.own.any() or a.manual)
 
     def test_resting_hand_does_not_shrink_the_range(self):
         for rest in (1.3, 1.8, 0.8):
@@ -122,7 +174,7 @@ class Range(unittest.TestCase):
         cycle = [1.8] * 45 + [0.8] * 45
         self.feed(a, u, cycle * 6)
         self.feed(a, u, [2.8] * 45, start=18000)
-        self.assertGreater(u.calibration["open"][0], 1.75)
+        self.assertGreater(a.open[0], 1.81)
         self.feed(a, u, cycle * 20, start=19500)
         self.assertLess(u.calibration["open"][0], 1.85)
         self.assertGreater(u.calibration["open"][0], 1.6)

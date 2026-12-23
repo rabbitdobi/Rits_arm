@@ -165,7 +165,12 @@ class FollowTests(FollowRig):
 
 
 class SlowShoulderTests(FollowRig):
-    """Motors as in the 2026-12-23 17:55 run: the loaded shoulder rises slowly and hangs below its goal."""
+    """Motors fitted to the four runs with the arm over the top (2026-12-23): the loaded shoulder hangs
+    about 38 counts below its goal and rises at up to 674 counts/s. With them a replay of the 18:05 run
+    gives the palm height within 0.8 cm rms and the same lowest point."""
+    #        up, starts at, down, starts at, counts/s
+    MOTORS = {1: (29.9, 0, 24.7, -7.5, 1110), 2: (21.1, 38.1, 18.3, -3.8, 674),
+              3: (30, 0, 14.8, 19.3, 861), 4: (27.7, 0, 23, 7.3, 779)}
 
     def motors(self, r):
         want = dict(r.c.goal)
@@ -175,9 +180,9 @@ class SlowShoulderTests(FollowRig):
         def step(frame, dt=.066):
             for _ in range(6):
                 for m in exact:
-                    lag = want[m] - exact[m]
-                    v = (4.5 * (lag - 14) if lag > 14 else 8 * min(0, lag)) if m == 2 else 12 * lag
-                    exact[m] += max(-1700, min(1700, v)) * dt / 6
+                    lag, (up, rises, down, sinks, most) = want[m] - exact[m], self.MOTORS[m]
+                    v = up * (lag - rises) if lag > rises else down * (lag + sinks) if lag < -sinks else 0
+                    exact[m] += max(-most, min(most, v)) * dt / 6
             r.state.update({m: round(v) for m, v in exact.items()})
             r.run([frame], dt=dt)
         return step

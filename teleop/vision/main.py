@@ -595,6 +595,8 @@ def run(args, live=None):
                     if dashboard and trouble is not None:
                         key = ord("s")  # nobody can see the arm's state: hold it, and keep holding
                     live.frame(frame, key, now, time.perf_counter())
+                    if key in (ord("r"), ord("R")) and auto_hand is not None:
+                        auto_hand.new_operator(unified)
                     laps.lap("control")
                 if dashboard and args.realsense and key in (ord("d"), ord("D")):
                     mirror_view_index = (mirror_view_index + 1) % 3
