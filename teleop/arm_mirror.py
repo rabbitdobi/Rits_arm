@@ -95,6 +95,14 @@ STALL_LIGHT_S = 1.0
 # lowers the arm or the motor gets higher.
 LIFT_STRAIN_MA = 700      # above the ~500 mA of a normal hold with the hand on
 LIFT_STRAIN_S = 5.0       # this long over it: ease off to a normal holding push
+# Short rests do not cool the motor: both overload trips of 2026-12-23 (13:54 and 14:45) came with
+# the elbow stretched and 850-920 mA for most of the last 20 s. The effort is the RMS current over
+# about EFFORT_S. Above TIRED_MA the shoulder gives way in steps of 3 deg while it still strains,
+# and may not push harder than a normal hold until the effort is below RESTED_MA.
+EFFORT_S = 10.0
+TIRED_MA, RESTED_MA = 750, 600
+TIRED_STRAIN_S = 1.0
+TIRED_STRAIN_MA = 550     # while tired, keep giving way down to a load at which it does recover
 # Supply voltage. The XM430 works from 10.0 V and flags an error below 9.5 V. Run 12-22 19:35: a
 # weak battery fell to 8.4 V while the shoulder lifted at 1.6 A, and ID 001 ended the run.
 VOLT_SLOW = 10.5          # below this, slow down in proportion
@@ -652,6 +660,9 @@ class MirrorControl:
         self.volt_holds = []            # when recent pauses began
         self.volt_rest = None           # after a pause: dict(good), motion needs a rested supply
         self.strain_since = None        # shoulder pushing up over LIFT_STRAIN_MA since then
+        self.last_watch = float("-inf") # last load reading in WAIT
+        self.effort = None              # shoulder: (time, mean squared current in mA^2)
+        self.tired = False              # effort was over TIRED_MA and is not yet below RESTED_MA
         self.fault = None               # latched: a new lock is required after a limit conflict
         self.tracking = "WAIT"          # per-frame evidence, separate from the engagement state
         self.telemetry = None
@@ -712,7 +723,10 @@ class MirrorControl:
         # A motor already resting at its goal keeps that goal. Under gravity the shoulder sits a
         # few counts below its goal, so re-commanding the reading on every lost frame walked it
         # down (bench 2026-12-18: unused ID 002 went 969 -> 837 over 40 losses).
-        here = {m: self.goal[m] if abs(source[m] - self.goal[m]) <= HOLD_SLACK_COUNTS else source[m]
+        # A tired shoulder keeps its (already eased) goal too: dropping it to the reading would take
+        # away all of its push at once.
+        here = {m: self.goal[m] if abs(source[m] - self.goal[m]) <= HOLD_SLACK_COUNTS
+                or (m == 2 and self.tired and 0 < self.goal[m] - source[m] <= self.stall_counts) else source[m]
                 for m in self.goal}
         # A stop never moves a motor: one already under the board line is held where it is
         # (not pushed further), rather than pulled back up to the line.
@@ -735,7 +749,8 @@ class MirrorControl:
                      operator_z=None if distance is None else round(distance, 3), verdict=verdicts,
                      filtered={n: (None if f.value is None else round(f.value, 2)) for n, f in self.filters.items()},
                      goal=self.goal, target=target, sent=sent, present=self.present,
-                     blocked=self.blocked or None, lift=self.lift,
+                     blocked=self.blocked or None, lift=self.lift, tired=self.tired or None,
+                     effort_ma=None if self.effort is None else round(math.sqrt(self.effort[1])),
                      supply_v=self.volts, supply_hold=self.volt_hold is not None, tracking=self.tracking,
                      telemetry=self.telemetry, fault=self.fault, stall_check_t=self.stall_check_t,
                      blocked_bounds={m: self._bounds(m) for m in self.blocked})
@@ -839,6 +854,7 @@ class MirrorControl:
         cap that direction, or latch a stop if the retreat has no valid range.
         The shoulder pushing upward is handled by _check_lift instead.
         """
+        self._track_effort(now)
         for m in self.joints:
             gap = self.goal[m] - self.present[m]
             # Retry a lost retreat only while the lag is small. Never reissue a
@@ -870,10 +886,35 @@ class MirrorControl:
             if self.fault:
                 return
 
+    def _track_effort(self, now):
+        current = ((self.telemetry or {}).get(2) or {}).get("current_ma")
+        if current is None or 2 not in self.joints:
+            return
+        if self.effort is None:
+            self.effort = (now, 0.0)
+        before, mean = self.effort
+        # Time without readings (stopped) counts as 1 s at most: nobody saw the motor rest.
+        mean += (current ** 2 - mean) * (1 - math.exp(-max(0.0, min(1.0, now - before)) / EFFORT_S))
+        self.effort = (now, mean)
+        self.tired = mean > (RESTED_MA if self.tired else TIRED_MA) ** 2
+
+    def _watch_waiting(self, now):
+        """In WAIT nothing moves, but a stretched arm still loads the shoulder: let it give way."""
+        if 2 not in self.joints or now - self.last_watch < 0.1:
+            return
+        self.last_watch = now
+        self.present = self._positions()
+        self._track_effort(now)
+        gap = self.goal[2] - self.present[2]
+        if gap > 0:
+            self._check_lift(gap, now)
+        else:
+            self.strain_since = None
+
     def _check_lift(self, gap, now):
         """Limit how hard the shoulder pushes upward, without calling its load an obstacle."""
         here = self.present[2]
-        if self.lift is not None and here > self.lift["at"] + STALL_MOVED:
+        if self.lift is not None and not self.tired and here > self.lift["at"] + STALL_MOVED:
             self.lift = None  # it got higher after all (e.g. the elbow folded in)
         if self.lift is not None and now - self.resent.get(2, float("-inf")) >= STALL_RESEND_S:
             # Goal writes are not acknowledged: a lost one would leave the harder push active.
@@ -882,11 +923,16 @@ class MirrorControl:
         # Pushing hard for long heats the motor, moving or not. A high current at a small lag can
         # mean a lost goal write, so easing off also sends the goal again.
         current = ((self.telemetry or {}).get(2) or {}).get("current_ma")
-        if gap <= STALL_LIGHT_COUNTS if current is None else abs(current) < LIFT_STRAIN_MA:
+        if gap <= STALL_LIGHT_COUNTS if current is None else abs(current) < (
+                TIRED_STRAIN_MA if self.tired else LIFT_STRAIN_MA):
             self.strain_since = None
         elif self.strain_since is None:
             self.strain_since = now
-        elif now - self.strain_since >= LIFT_STRAIN_S:
+        elif now - self.strain_since >= (TIRED_STRAIN_S if self.tired else LIFT_STRAIN_S):
+            self._cap_lift(here, STALL_LIGHT_COUNTS, now)
+            self.strain_since = None
+            return
+        if self.tired and (self.lift is None or self.lift["cap"] - self.lift["at"] > STALL_LIGHT_COUNTS):
             self._cap_lift(here, STALL_LIGHT_COUNTS, now)
             return
         lead = max(STALL_LIGHT_COUNTS, self.stall_counts)
@@ -996,14 +1042,15 @@ class MirrorControl:
         """Keep the shoulder's goal at most `lead` counts above where it is."""
         cap = here + lead
         low, _ = self._bounds(2)
-        if cap < low:
+        if cap < low and lead <= STALL_LIGHT_COUNTS:
+            cap = low  # only easing off: the lowest allowed goal is as far as it goes
+        elif cap < low:
             # Stuck well below its lowest allowed goal: easing off would need a goal below the
             # board line, so stop for good (G and R do not clear it).
             self._conflict(2, low, cap)
             return
         self.lift = dict(at=here, cap=cap)
-        self.stall.pop(2, None)
-        self.strain_since = None
+        self.stall.pop(2, None)   # strain_since runs on: resetting it here every STALL_S kept it from ever easing off
         pose = dict(self.goal)
         pose[2] = max(self.limits[2][0], min(self.limits[2][1], min(pose[2], cap)))
         self.bus.send_pose(pose)
@@ -1356,6 +1403,13 @@ class MirrorControl:
                 self._try_engage(captured)
             else:
                 self.steady = []
+            if self.state == "WAIT":
+                self._watch_waiting(self.clock())
+                if self.fault is not None:
+                    self.tracking = "STOPPED"
+                    self._status(raw, False, captured)
+                    self._record(captured, raw, verdicts, None, None, skeleton, depth, distance)
+                    return
         elif self.state == "LIVE" and self.clock() - self.last_send >= INTERVAL:
             self.present = self._positions()
             self.stall_check_t = self.clock()
@@ -1418,7 +1472,7 @@ class MirrorControl:
                     self._record(captured, raw, verdicts, target, None, skeleton, depth, distance)
                     return
                 if self.lift is not None:
-                    if "shoulder" in fresh_joints and target[2] <= self.lift["at"]:
+                    if not self.tired and "shoulder" in fresh_joints and target[2] <= self.lift["at"]:
                         self.lift = None  # the operator came down: follow freely again
                     else:
                         step[2] = min(step[2], self.lift["cap"])
@@ -1457,7 +1511,7 @@ class MirrorControl:
             hold = (" (matching your pose)" if self.resync and self.reason == "engaged"
                     else " (catching up)" if self.resync else ("" if tracked else " (holding)"))
             blocked = "".join(f" ID{m:03} blocked" for m in sorted(self.blocked))
-            blocked += " ID002 heavy" if self.lift else ""
+            blocked += " ID002 tired" if self.tired else " ID002 heavy" if self.lift else ""
             if self.recover_elbow and self.recovered is not None:
                 src = f"elbow estimate {self.recovered:.0f}"
             self.status = f"{self.tracking} {' '.join(parts)} deg [{src}]{hold}{blocked} | S stop, Q exit"

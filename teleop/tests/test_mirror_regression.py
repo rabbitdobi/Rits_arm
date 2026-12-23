@@ -97,6 +97,89 @@ class StallTests(unittest.TestCase):
                 r.run([world()] * 20)
                 self.assertEqual((r.c.state, r.c.goal[2]), ("LIVE", 899 + 34))
 
+    def carry(self, load_ma, seconds, goal=1300, present=1100):
+        """The shoulder carries a load: it sinks at up to 150 counts/s until its push matches it."""
+        r = self.shoulder(goal, present)
+        push = lambda: 12 * max(0, r.c.goal[2] - r.state[2]) + 80
+        def read():
+            miss = load_ma(r.state[2]) - push()
+            r.state[2] -= max(-10, min(10, round(miss / 12)))
+            r.bus.telemetry = {2: dict(current_ma=push(), voltage_v=11.5, temperature_c=30)}
+            return dict(r.state)
+        r.bus.fast_positions.side_effect = read
+        rows = []
+        for _ in range(int(seconds / .07)):
+            r.run([world()])
+            rows.append((r.t, r.state[2], push(), r.c.tired))
+        return r, rows
+
+    def test_steady_overload_sinks_in_steps_instead_of_tripping(self):
+        # 14:45 run: 920 mA at full push for 8 s and more, never eased off.
+        r, rows = self.carry(lambda pos: min(900, 400 + 4 * max(0, pos - 900)), 60)
+        self.assertEqual((r.c.state, r.c.fault), ("LIVE", None))
+        hard = longest = 0
+        for _, _, ma, _ in rows:
+            hard = hard + .07 if ma > 700 else 0
+            longest = max(longest, hard)
+        self.assertLess(longest, 7)
+        self.assertLess(r.state[2], 960)                    # came down to where it can hold
+        falls = [a[1] - b[1] for a, b in zip(rows, rows[14:])]
+        self.assertLess(max(falls), 90)                     # under 8 deg in one second
+        self.assertTrue(any(row[3] for row in rows))
+        self.assertFalse(rows[-1][3])                       # and rested in the end
+
+    def test_normal_load_is_never_tired(self):
+        r, rows = self.carry(lambda pos: 600, 60)
+        self.assertFalse(any(row[3] for row in rows))
+        self.assertIsNone(r.c.fault)
+
+    def test_interrupted_strain_adds_up(self):
+        r = self.shoulder(955, 899, 900)
+        for i in range(60):                                  # 4 s hard, 1 s light: never 5 s in a row
+            r.bus.telemetry = {2: dict(current_ma=900 if i % 5 else 300, voltage_v=11.5, temperature_c=30)}
+            r.run([world()] * 14)
+            if r.c.tired:
+                break
+        self.assertTrue(r.c.tired)
+        self.assertLess(r.t, 45)
+        r.bus.telemetry = {2: dict(current_ma=300, voltage_v=11.5, temperature_c=30)}
+        r.run([world()] * 200)
+        self.assertFalse(r.c.tired)
+
+    def test_waiting_with_a_loaded_shoulder_gives_way_too(self):
+        r, _ = self.carry(lambda pos: min(900, 400 + 4 * max(0, pos - 900)), 1)
+        r.run([{}] * 600)                                    # out of view for 42 s
+        self.assertEqual((r.c.state, r.c.fault), ("WAIT", None))
+        self.assertLess(r.state[2], 960)
+        self.assertFalse(r.c.tired)
+
+    def test_tired_narrows_an_old_wide_cap(self):
+        r = self.shoulder(1100, 1000, 480)
+        r.c.goal[2], r.c.lift = 1040, dict(at=1000, cap=1068)
+        r.c.effort, r.c.tired = (r.t, 800.0 ** 2), True
+        r.run([world()] * 5)
+        self.assertTrue(r.c.tired)
+        self.assertLessEqual(r.c.goal[2], 1034)
+
+    def test_easing_off_stops_at_the_lowest_goal(self):
+        r = self.shoulder(900, 850, 600)
+        r.c.floor[2] = 900
+        r.c.effort, r.c.tired = (r.t, 800.0 ** 2), True
+        r.run([world()] * 40)
+        self.assertEqual((r.c.state, r.c.fault, r.c.goal[2]), ("LIVE", None, 900))
+
+    def test_lost_frame_keeps_a_tired_shoulder_supported(self):
+        r = self.shoulder(1051, 990, 700)
+        r.c.effort, r.c.tired = (r.t, 800.0 ** 2), True
+        r.run([{}])
+        self.assertEqual(r.c.goal[2], 990 + 34)
+
+    def test_unseen_time_is_not_rest(self):
+        r = self.shoulder(955, 940, 300)
+        r.c.effort, r.c.tired = (r.t - 25, 850.0 ** 2), True
+        r.run([world()])
+        self.assertTrue(r.c.tired)
+
     def test_lost_ease_off_is_sent_again(self):
         r = self.shoulder(955, 899, 900)
         r.run([world()] * 80)

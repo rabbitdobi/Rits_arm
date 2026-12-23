@@ -51,6 +51,8 @@ def joint_state(live, m):
         return "Hold", GOLD
     if n in live.catching_up:
         return "Syncing", BLUE
+    if m == 2 and getattr(live, "tired", False):
+        return "Tired", RED
     if m == 2 and live.lift:
         return "Heavy", GOLD
     lo, hi = live.limits[m]
@@ -108,6 +110,8 @@ def guidance(live, states):
         )
     if "Estimate" in states:
         return "ESTIMATE", BLUE, "Elbow estimated", "Short overlap recovery active"
+    if "Tired" in states:
+        return "TIRED", RED, "Shoulder needs a rest: it is lowering", "Lower your arm and bend your elbow"
     if "Heavy" in states:
         return "HEAVY", GOLD, "Shoulder at its load limit", "Lower your arm or bend your elbow"
     if "At limit" in states:
