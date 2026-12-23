@@ -716,7 +716,9 @@ def run_mirror(bus, limits, args, stack):
         hand = HandLink(hand_port, wrist=wrist_on, wrist_sign=args.wrist_sign, timed_slew=args.timed_hand,
                         wrist_gain=args.wrist_gain, wrist_cal=wrist_cal, wrist_fixed=wrist_fixed,
                         log=lambda entry: hand_log.write(json.dumps(entry, default=str) + "\n"))
-        controller = MirrorWithHand(live, hand)
+        # J and K turn the fixed wrist; the menu starts with that angle the next time.
+        from menu import save_wrist
+        controller = MirrorWithHand(live, hand, save_wrist)
     if args.log_depth_patches:
         vision.append("--log-depth-patches")
     if args.no_parallel_hand:

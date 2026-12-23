@@ -267,11 +267,15 @@ class HandLink:
         return packet
 
 
+TURN_KEYS = {ord("j"): -10, ord("J"): -10, ord("k"): 10, ord("K"): 10}      # fixed wrist, servo degrees
+
+
 class MirrorWithHand:
     """Arm mirroring first, then the hand; every other attribute comes from the arm controller."""
 
-    def __init__(self, arm, hand):
-        self._arm, self.hand = arm, hand
+    def __init__(self, arm, hand, save_wrist=None):
+        """save_wrist(value): called when J or K turned the fixed wrist."""
+        self._arm, self.hand, self.save_wrist = arm, hand, save_wrist
         self.model = getattr(arm, "model", None)
         if self.model is not None:
             hand.fits = self._fits
@@ -286,11 +290,30 @@ class MirrorWithHand:
         return getattr(self._arm, name)
 
     @property
+    def wrist_fixed(self):
+        return self.hand.wrist_fixed if self.hand.wrist else None
+
+    @property
     def hand_status(self):
         return self.hand.status
 
+    def _turn(self, step):
+        """Turn the fixed wrist. It moves there at its usual speed, and only while LIVE."""
+        hand = self.hand
+        value = _clamp(hand.wrist_fixed + step, hand.wrist_lo, hand.wrist_hi)
+        if value == hand.wrist_fixed:
+            return
+        hand.wrist_fixed = value
+        if self.save_wrist is not None:
+            try:
+                self.save_wrist(value)
+            except OSError as exc:            # not worth stopping the arm for
+                print(f"Wrist angle not saved: {exc}")
+
     def frame(self, frame, key, captured, now):
         self._arm.frame(frame, key, captured, now)
+        if key in TURN_KEYS and self.hand.wrist and self.hand.wrist_fixed is not None:
+            self._turn(TURN_KEYS[key])
         # LIVE includes a grace period during total loss. Require a fresh arm observation.
         tracking = getattr(self._arm, "tracking", self._arm.state)
         self.hand.update(frame, now, paused=self._arm.state != "LIVE" or tracking not in ("LIVE", "PARTIAL"))

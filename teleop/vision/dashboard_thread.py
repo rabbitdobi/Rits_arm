@@ -36,6 +36,7 @@ def snapshot(live):
         value = getattr(live, n)
         view[n] = None if value is None else type(value)(value)
     view["hand_status"] = getattr(live, "hand_status", None)
+    view["wrist_fixed"] = getattr(live, "wrist_fixed", None)
     view["model"] = copy.copy(getattr(live, "model", None))      # with the hand as it is now
     return SimpleNamespace(**view)
 

@@ -281,4 +281,9 @@ def render_mirror(
         cv2.rectangle(out, (x, 561), (x + 31, 591), LINE, -1)
         label(out, key, x + 9, 583, 0.56, RED if key == "S" else TEXT)
         label(out, txt, x + 45, 583, 0.54, TEXT)
+    if robot and getattr(live, "wrist_fixed", None) is not None:
+        for x, key in ((1200, "J"), (1238, "K")):
+            cv2.rectangle(whole, (x, 561), (x + 31, 591), LINE, -1)
+            label(whole, key, x + 9, 583, 0.56)
+        label(whole, f"Turn hand ({live.wrist_fixed})", 1283, 583, 0.54)
     return whole

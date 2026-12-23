@@ -113,6 +113,11 @@ def load_wrist(path=SETTINGS):
         return 0
 
 
+def save_wrist(value, path=SETTINGS):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(fix_wrist=value)) + "\n", encoding="utf-8")
+
+
 class Menu:
     def __init__(self, port, ask=input, run=None, look=look, settings=SETTINGS):
         self.port, self.ask, self.look, self.settings = port, ask, look, settings
@@ -160,11 +165,11 @@ class Menu:
             print("  Not changed: a number from 0 to 180 is needed")
             return
         self.wrist = int(text)
-        self.settings.parent.mkdir(parents=True, exist_ok=True)
-        self.settings.write_text(json.dumps(dict(fix_wrist=self.wrist)) + "\n", encoding="utf-8")
+        save_wrist(self.wrist, self.settings)
 
     def once(self):
         """Show the state, take one key. False to quit; "restart" after an update."""
+        self.wrist = load_wrist(self.settings)       # J and K may have turned it while mirroring
         try:
             cable = cable_limits.load()
         except (DemoError, RuntimeError) as exc:

@@ -132,6 +132,38 @@ class HandGuardTests(unittest.TestCase):
         self.close(both, value=180, start=100)
         self.assertEqual(min(link.fingers), 180)
 
+    def test_keys_turn_the_fixed_wrist_and_save_it(self):
+        both, link, arm = self.rig(START, 90)
+        saved = []
+        both.save_wrist = saved.append
+        frame = lambda i: dict(targets=dict(timestamp_ms=i * 60, wrist={},
+                                            fingers=dict(valid=True, targets_0_180=[180] * 5)))
+        for i, key in enumerate([255, 255] + [ord("j")] * 3 + [255] * 20):
+            both.frame(frame(i + 1), key, i * .06, i * .06)
+        self.assertEqual((saved, link.wrist_value, arm.model.wrist_turn), ([80, 70, 60], 60, 60))
+        for i in range(30, 60):
+            both.frame(frame(i), ord("K"), i * .06, i * .06)
+        self.assertEqual(saved[-1], 180)                       # stops at the end stop, saved once
+        self.assertEqual(saved.count(180), 1)
+        both.save_wrist = lambda v: (_ for _ in ()).throw(OSError("full"))
+        both.frame(frame(70), ord("j"), 4.2, 4.2)              # a failed save does not end the run
+        self.assertEqual(link.wrist_fixed, 170)
+
+    def test_keys_do_nothing_when_the_wrist_follows(self):
+        both, link, arm = self.rig(START, None)
+        both.frame({}, ord("j"), 1, 1)
+        self.assertIsNone(link.wrist_fixed)
+
+    def test_low_down_the_hand_does_not_turn_into_the_table(self):
+        both, link, arm = self.rig(self.low(90), 90)
+        arm.model.set_hand([60] * 5, 90)
+        link.fingers = [60] * 5
+        for i in range(1, 40):
+            both.frame(dict(targets=dict(timestamp_ms=i * 60, wrist={}, fingers=dict(valid=True, targets_0_180=[60] * 5))),
+                       ord("j") if i < 10 else 255, i * .06, i * .06)
+        self.assertGreaterEqual(arm.model.height(arm.goal), arm.model.clear - .0011)
+        self.assertGreater(link.wrist_value, 60)
+
     def test_without_a_model_nothing_changes(self):
         link = HandLink(Port(), wrist=False)
         both = MirrorWithHand(SimpleNamespace(state="LIVE", tracking="LIVE", goal=START, present=None,
