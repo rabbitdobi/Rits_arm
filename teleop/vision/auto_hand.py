@@ -2,8 +2,10 @@
 
 Fingers: the open and fist references are learnt from what the operator shows. Open and
 close the hand a few times; once every finger has moved through a clear range, the 95th and
-5th percentiles of the last 20 s become "open" and "fist", and the range only widens after
-that. Pressing O or F still works and then takes over from the automatic range.
+5th percentiles of the last 20 s become "open" and "fist". Later the range follows slowly, both
+ways, whenever the last 20 s show the hand open and closed; frames with a misjudged palm do not
+count. (Until 2026-12-23 it only widened: one second of bad frames left the hand opening to 60%
+for the rest of the run.) Pressing O or F still works and then takes over from the automatic range.
 
 Wrist: palm_angle.py by default (relative to the elbow, checked with depth). The older way, kept for
 comparison (--camera-wrist): the palm's rotation about the forearm (elbow -> wrist from the pose model), measured
@@ -24,6 +26,10 @@ from palm_angle import SERVO_ZERO_DEG, metric_arm, palm_plane
 WINDOW_MS = 20000
 MIN_SPAN = 0.3          # feature units (finger reach / palm length); open-fist was ~0.9 on 2026-12-21
 MIN_SAMPLES = 30
+LEARN_MS = 15000        # after the first range, keep widening freely for this long
+FOLLOW_MS = 15000       # later, time constant towards the range of the last 20 s
+BOTH_POSES = 0.7        # ... which must be at least this part of the range learnt at the start
+MARGIN = 0.07           # this part of the range at each end already counts as open or fist
 TO_CAMERA = np.array([0.0, 0.0, -1.0])  # MediaPipe world axes: +z points away from the camera
 
 
@@ -31,6 +37,8 @@ class AutoFingerRange:
     def __init__(self):
         self.history = deque()
         self.open = self.fist = None
+        self.since = self.last_t = self.span = None
+        self.given = None                  # (open, fist) as handed to the controller, with the margin
         self.manual = False
         self.status = "open and close your hand a few times"
 
@@ -39,13 +47,14 @@ class AutoFingerRange:
         if self.manual:
             return
         current = unified.calibration
-        if self.open is not None and (set(current) != {"open", "fist"}
-                                      or not np.array_equal(current["open"], self.open)
-                                      or not np.array_equal(current["fist"], self.fist)):
+        if self.given is not None and (set(current) != {"open", "fist"}
+                                       or not np.array_equal(current["open"], self.given[0])
+                                       or not np.array_equal(current["fist"], self.given[1])):
             self.manual = True  # O or F was pressed: leave the keys in charge
             self.status = "manual O/F calibration"
             return
-        features = (targets.get("fingers") or {}).get("features")
+        fingers = targets.get("fingers") or {}
+        features = fingers.get("features") if fingers.get("palm_ok", True) else None
         if features is None or len(features) != 5 or not all(math.isfinite(v) for v in features):
             return
         self.history.append((t, np.array(features, dtype=float)))
@@ -62,11 +71,22 @@ class AutoFingerRange:
                 missing = [n for n, s in zip(names, span) if s < MIN_SPAN]
                 self.status = "open and close your hand a few times (" + ", ".join(missing) + ")"
                 return
-            self.open, self.fist = hi, lo
-        else:
+            self.open, self.fist, self.since = hi, lo, t
+            self.span = hi - lo
+        elif t - self.since < LEARN_MS:
             self.open, self.fist = np.maximum(self.open, hi), np.minimum(self.fist, lo)
-        unified.calibration = {"open": self.open.copy(), "fist": self.fist.copy()}
-        self.open, self.fist = unified.calibration["open"], unified.calibration["fist"]
+            self.span = self.open - self.fist
+        else:
+            # Per finger: a hand held open or closed for long shows no range and changes nothing.
+            step = 1 - math.exp(-min(500.0, max(0.0, t - self.last_t)) / FOLLOW_MS)
+            # Not of the present range: once stretched, that would never be reached again.
+            both = hi - lo >= np.maximum(MIN_SPAN, BOTH_POSES * np.minimum(self.span, self.open - self.fist))
+            self.open = np.where(both, self.open + step * (hi - self.open), self.open)
+            self.fist = np.where(both, self.fist + step * (lo - self.fist), self.fist)
+        self.last_t = t
+        edge = MARGIN * (self.open - self.fist)
+        self.given = self.open - edge, self.fist + edge
+        unified.calibration = {"open": self.given[0], "fist": self.given[1]}
         self.status = "fingers calibrated automatically"
 
 

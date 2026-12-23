@@ -57,6 +57,25 @@ def targets(features):
     return {"fingers": {"valid": False, "features": list(features)}, "wrist": {}}
 
 
+class PalmLength(unittest.TestCase):
+    def test_shrunk_palm_does_not_open_a_fist(self):
+        from unified_control import UnifiedController
+
+        def fist(palm):
+            pts = [NS(x=0.0, y=0.0, z=0.0) for _ in range(21)]
+            pts[5], pts[17] = NS(x=.03, y=-palm, z=0.0), NS(x=-.03, y=-palm, z=0.0)
+            pts[9] = NS(x=0.0, y=-palm, z=0.0)
+            for i in (4, 8, 12, 16, 20):
+                pts[i] = NS(x=0.0, y=-.07, z=.01)
+            return pts
+        c = UnifiedController()
+        good = [c.update(fist(.10), None, 60 * i)["fingers"] for i in range(40)][-1]
+        bad = c.update(fist(.04), None, 2400)["fingers"]
+        self.assertTrue(good["palm_ok"])
+        self.assertFalse(bad["palm_ok"])
+        self.assertLess(bad["features"][1], 1.15 * good["features"][1])      # was 2.5 times
+
+
 class Range(unittest.TestCase):
     def feed(self, auto, unified, values, start=0):
         for i, v in enumerate(values):
@@ -71,12 +90,35 @@ class Range(unittest.TestCase):
         self.assertGreater(u.calibration["open"][0], 1.7)
         self.assertLess(u.calibration["fist"][0], 0.9)
 
-    def test_range_only_widens(self):
+    def test_resting_hand_does_not_shrink_the_range(self):
+        for rest in (1.3, 1.8, 0.8):
+            u, a = NS(calibration={}), AutoFingerRange()
+            self.feed(a, u, [1.8] * 40 + [0.8] * 40)
+            self.feed(a, u, [rest] * 1800, start=10000)      # 60 s half open, open or closed
+            self.assertGreater(u.calibration["open"][0], 1.65)
+            self.assertLess(u.calibration["fist"][0], 0.95)
+
+    def test_a_stretched_range_comes_back(self):
+        """15:32 run: 1.2 s of bad frames set "open" to 2.7 for the rest of the run."""
+        u, a = NS(calibration={}), AutoFingerRange()
+        cycle = [1.8] * 45 + [0.8] * 45
+        self.feed(a, u, cycle * 6)
+        self.feed(a, u, [2.8] * 45, start=18000)
+        self.assertGreater(u.calibration["open"][0], 1.75)
+        self.feed(a, u, cycle * 20, start=19500)
+        self.assertLess(u.calibration["open"][0], 1.85)
+        self.assertGreater(u.calibration["open"][0], 1.6)
+        self.assertFalse(a.manual)
+
+    def test_misjudged_palm_teaches_nothing(self):
         u, a = NS(calibration={}), AutoFingerRange()
         self.feed(a, u, [1.8] * 40 + [0.8] * 40)
-        self.feed(a, u, [1.3] * 900, start=10000)  # 30 s of half-open hand
-        self.assertGreater(u.calibration["open"][0], 1.7)
-        self.assertLess(u.calibration["fist"][0], 0.9)
+        before = u.calibration["open"][0]
+        for i in range(200):
+            t = targets([2.8] * 5)
+            t["fingers"]["palm_ok"] = False
+            a.update(u, t, 3000 + 33 * i)
+        self.assertEqual(u.calibration["open"][0], before)
 
     def test_manual_keys_take_over(self):
         u, a = NS(calibration={}), AutoFingerRange()

@@ -43,6 +43,8 @@ class UnifiedController:
 
     def reset(self):
         self.history = deque(maxlen=120)
+        self.palms = deque(maxlen=300)      # palm lengths of the last ~20 s
+        self.palm_ok = True
         self.calibration = {}
         self.current_frame = self.current_palm = None
         self.origin = self.neutral = self.smoothed = None
@@ -90,6 +92,20 @@ class UnifiedController:
         self.message = 'Arm origin saved; simulation only'
         return True
 
+    def _palm_length(self, length):
+        """Palm length for scaling the fingers, near its usual value.
+
+        With the palm tilted towards the camera the model shrinks it from 10 to 4 cm (15% of the
+        frames on 2026-12-23 15:32). Divided by that, a fist looks open and an open hand twice as wide.
+        """
+        self.palms.append(float(length))
+        self.palm_ok = True
+        if len(self.palms) < 30:
+            return length
+        usual = float(np.median(self.palms))
+        self.palm_ok = 0.85 * usual <= length <= 1.2 * usual
+        return min(1.15 * usual, max(0.9 * usual, length))
+
     def update(self, points, depth, timestamp_ms):
         t = float(timestamp_ms)
         if not math.isfinite(t) or self.timestamp is not None and t <= self.timestamp:
@@ -109,12 +125,12 @@ class UnifiedController:
                    ik_solution_rad=None, joint_targets_rad=None, preview_m=None,
                    last_preview_joints_rad=self.last_joints[:])
         if valid:
-            features = np.array([np.linalg.norm(p[4] - p[17])] + [np.linalg.norm(p[i] - p[0]) for i in (8, 12, 16, 20)]) / np.linalg.norm(p[9] - p[0])
+            features = np.array([np.linalg.norm(p[4] - p[17])] + [np.linalg.norm(p[i] - p[0]) for i in (8, 12, 16, 20)]) / self._palm_length(np.linalg.norm(p[9] - p[0]))
             self.history.append((t, features))
             # Keep at least ten samples AND a quarter second at high frame rates.
             while len(self.history) > 10 and t - self.history[1][0] >= 250:
                 self.history.popleft()
-            fingers.update(features=features.tolist(), reason='calibration_required')
+            fingers.update(features=features.tolist(), palm_ok=self.palm_ok, reason='calibration_required')
             if len(self.calibration) == 2:
                 target = np.clip((features - self.calibration['fist']) / (self.calibration['open'] - self.calibration['fist']), 0, 1) * 180
                 alpha = 1 if self.smoothing_ms == 0 else -math.expm1(-dt * 1000 / self.smoothing_ms)
