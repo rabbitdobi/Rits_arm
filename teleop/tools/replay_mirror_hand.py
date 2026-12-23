@@ -78,7 +78,8 @@ def compare(s, rows, human, targets, consensus, window, timed=False):
     cfg = s["hand"]
     hand = HandLink(SimpleNamespace(write=len), wrist=cfg["wrist"], wrist_sign=cfg["wrist_sign"],
                     wrist_gain=cfg["wrist_gain"], log=packets.append, timed_slew=timed,
-                    wrist_cal=cfg.get("wrist_cal") or dict(palm=0, neutral=90, back=180))
+                    wrist_cal=cfg.get("wrist_cal") or dict(palm=0, neutral=90, back=180),
+                    steady=cfg.get("steady", False), wrist_fixed=cfg.get("wrist_fixed"))
     for i, (row, arm, target) in enumerate(zip(rows, human, targets)):
         t = row["t"]
         c.frame(dict(human_arm=arm, depth=dict(color_frame_number=i)), 255, t, t)

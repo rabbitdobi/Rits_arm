@@ -80,7 +80,8 @@ class AuditTests(unittest.TestCase):
 
 class TimedTests(unittest.TestCase):
     def setUp(self):
-        self.hand = HandLink(FakePort(), timed_slew=True, wrist_cal=dict(palm=0, neutral=90, back=180))
+        self.hand = HandLink(FakePort(), timed_slew=True, steady=False,
+                             wrist_cal=dict(palm=0, neutral=90, back=180))
 
     def move(self, i, t, digits=(0,) * 5, wrist=180, pause=False):
         self.hand.update(frame(i, digits, wrist), t, paused=pause)
@@ -117,7 +118,8 @@ class TimedTests(unittest.TestCase):
 
     def test_step_response_with_94ms_packets(self):
         def response(timed):
-            hand = HandLink(FakePort(), timed_slew=timed, wrist_cal=dict(palm=0, back=180, neutral=90))
+            hand = HandLink(FakePort(), timed_slew=timed, steady=False,
+                            wrist_cal=dict(palm=0, back=180, neutral=90))
             hand.update(frame(0, (180,) * 5, 90), 0.)
             times = []
             for n in range(1, 30):

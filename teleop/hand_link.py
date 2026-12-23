@@ -20,6 +20,9 @@ from pathlib import Path
 INTERVAL = 0.05          # seconds between packets (20 Hz)
 FINGER_STEP = 16         # max change per 50 ms packet: 320 units/s (8 lagged ~0.5 s behind a fist)
 WRIST_STEP = 6           # max change per packet: 120 units/s
+JUMP_FRACTION = 1 / 3    # a wrist target this far (of the stop-to-stop travel) from the last one ...
+JUMP_SECONDS = 0.3       # ... must last this long: palm landmarks flip for a few frames
+GRIP_ON, GRIP_OFF = 70, 90  # finger values: 3 of the 4 fingers below ON = grip, until fewer are below OFF
 MAX_STEP_SECONDS = .10   # never spend more than two ticks of motion on one packet
 WRIST_FILE = Path(__file__).resolve().parent / "calibration" / "hand_wrist.json"
 DEFAULT_WRIST = dict(palm=45, back=135, neutral=90)  # safe until measured
@@ -49,7 +52,7 @@ def _slew(last, target, step):
 
 class HandLink:
     def __init__(self, port, wrist=True, wrist_sign=1, wrist_gain=1.0, log=None, wrist_cal=None,
-                 timed_slew=False):
+                 timed_slew=False, wrist_fixed=None, steady=True):
         if wrist_sign not in (1, -1):
             raise ValueError("wrist sign must be 1 or -1")
         if not (math.isfinite(wrist_gain) and 0 < wrist_gain <= 3):
@@ -65,6 +68,14 @@ class HandLink:
         # The firmware leaves the wrist unpowered until the first six-value line, then slews it
         # there itself; the first value is the measured neutral, inside the stops.
         self.wrist_value = self.wrist_neutral
+        # steady: ignore short wrist jumps; a grip locks the wrist and closes the thumb. Off only
+        # to replay runs from before 2026-12-23 14:00 and to test the speed limits alone.
+        self.steady = steady
+        # A fixed wrist ignores the palm: driven to this value, inside the stops, and held.
+        self.wrist_fixed = None if wrist_fixed is None else _clamp(wrist_fixed, self.wrist_lo, self.wrist_hi)
+        self.wrist_seen = None     # last believed wrist target
+        self.jump_since = self.jump_to = None
+        self.gripping = False
         self.wrist_samples = deque(maxlen=3)
         self.last_send = None
         self.timed_slew = timed_slew
@@ -93,11 +104,39 @@ class HandLink:
         if not isinstance(twist, (int, float)) or not math.isfinite(twist):
             return None
         deg = math.degrees(twist)
-        if deg < -90:   # just past "back to camera" the other way round: stay at that stop
+        start, end = self.wrist_ends
+        # The other half turn (-180..0) has no wrist position: stay at the nearer stop, and well
+        # past the middle before changing stops. A single border at -90 sent the wrist through its
+        # whole travel for 2 deg of palm rotation (97 times in the two 2026-12-23 runs).
+        border = -90
+        if self.wrist_seen is not None:
+            border = -30 if abs(self.wrist_seen - end) < abs(self.wrist_seen - start) else -150
+        if deg < border:
             deg += 360
         frac = max(0.0, min(1.0, deg * self.gain / 180))
-        start, end = self.wrist_ends
         return _clamp(round(start + (end - start) * frac), self.wrist_lo, self.wrist_hi)
+
+    def _believe(self, target, now):
+        """False while a sudden large change of the wrist target has not lasted long enough."""
+        far = JUMP_FRACTION * (self.wrist_hi - self.wrist_lo)
+        if self.steady and self.wrist_seen is not None and abs(target - self.wrist_seen) > far:
+            if self.jump_since is None or abs(target - self.jump_to) > far:
+                self.jump_since = now      # a new jump, or readings that contradict each other
+            self.jump_to = target
+            if now - self.jump_since < JUMP_SECONDS:
+                return False
+            self.wrist_samples.clear()
+        self.jump_since, self.wrist_seen = None, target
+        return True
+
+    def _grip(self, digits):
+        """Digits with the thumb closed along with a grip. The thumb's own range is learnt from
+        rare extremes, so in a real fist it stopped a third open (2026-12-23) and held nothing."""
+        self.gripping = self.steady and sum(v < (GRIP_OFF if self.gripping else GRIP_ON) for v in digits[1:]) >= 3
+        if not self.gripping:
+            return digits
+        a, b = sorted(digits[1:])[1:3]
+        return [min(digits[0], (a + b) / 2), *digits[1:]]
 
     def _step(self, base, previous, now):
         if not self.timed_slew or previous is None or now - previous > .25:
@@ -143,11 +182,14 @@ class HandLink:
         if (paused or wrist_target is None or not fresh or
                 (self.last_send is not None and now - self.last_send > 0.25)):
             self.wrist_samples.clear()
-            self.last_wrist = None
+            self.last_wrist = self.jump_since = None
 
         if paused:
             self.status = "HAND HOLD | arm not LIVE"
             return None
+        fixed = self.wrist and self.wrist_fixed is not None
+        if fixed:  # needs no hand in view, but sends only until the wrist is there
+            wrist_target = self.wrist_fixed if ok or not self.sent or self.wrist_value != self.wrist_fixed else None
         if not ok and wrist_target is None:
             reason = fingers.get("reason", "no hand")
             if reason == "hand_unavailable":
@@ -160,14 +202,25 @@ class HandLink:
 
         # Fingers and wrist move independently: whichever has no fresh target holds.
         if ok:
-            self._move_digits(digits, now)
+            self._move_digits(self._grip(digits), now)
         values = list(self.fingers)
+        hold = None
         if self.wrist:
-            if wrist_target is not None:
+            if fixed:
+                hold = "fixed"
+            elif wrist_target is not None and self.steady and (
+                    self.gripping or sum(v < GRIP_OFF for v in self.fingers[1:]) >= 3):
+                hold = "grip"      # never turn a held object, nor before the robot has let go
+            elif wrist_target is not None and not self._believe(wrist_target, now):
+                hold = "jump"
+            if hold in ("grip", "jump"):
+                self.last_wrist = None
+            elif wrist_target is not None:
                 # Filter in actuator coordinates, after handling the angle wrap.
-                self.wrist_samples.append(wrist_target)
-                if len(self.wrist_samples) == 3:
-                    wrist_target = sorted(self.wrist_samples)[1]
+                if not fixed:
+                    self.wrist_samples.append(wrist_target)
+                    if len(self.wrist_samples) == 3:
+                        wrist_target = sorted(self.wrist_samples)[1]
                 step = self._step(WRIST_STEP, self.last_wrist, now)
                 self.wrist_value = _slew(self.wrist_value, wrist_target, step)
                 self.last_wrist = now
@@ -181,7 +234,8 @@ class HandLink:
         self.sent += 1
         if self.log is not None:
             self.log(dict(kind="hand", t=round(now, 3), timestamp_ms=stamp, values=values, fingers_valid=ok,
-                          wrist_valid=wrist_target is not None, wrist_reason=wrist.get("reason")))
+                          wrist_valid=wrist_target is not None, wrist_reason=wrist.get("reason"),
+                          wrist_hold=hold, gripping=self.gripping))
         finger_text = ",".join(map(str, self.fingers)) if ok else "fingers hold (" + (
             targets.get("message") or fingers.get("reason", "?")) + ")"
         wrist_text = ""
@@ -191,7 +245,7 @@ class HandLink:
             elif wrist_target is None:
                 wrist_text = f" | wrist {self.wrist_value} hold ({wrist.get('reason', '?')})"
             else:
-                wrist_text = f" | wrist {self.wrist_value}"
+                wrist_text = f" | wrist {self.wrist_value}" + (f" ({hold})" if hold else "")
         self.status = "HAND LIVE " + finger_text + wrist_text
         return packet
 

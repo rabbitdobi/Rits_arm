@@ -336,7 +336,8 @@ Usage: ./demo.sh <step>
            extra options pass through, e.g. ./demo.sh mirror --joints 1 --signs -1,1,1,1
   mirror-hand  mirror + the Arduino hand on the arm: fingers and wrist rotation follow
            your right hand (keys: O open hand, F fist, W wrist neutral). Options as mirror,
-           plus --no-wrist, --wrist-sign -1, --wrist-gain 0.5
+           plus --fix-wrist (hold the wrist still, best for a cup), --no-wrist,
+           --wrist-sign -1, --wrist-gain 0.5
   flash-hand    upload firmware/arduinohand to the hand's Arduino (needs arduino-cli)
   wrist-limits  find and save the hand's wrist-rotation stops (once, before mirror-hand)
   hand     Arduino five-finger output only

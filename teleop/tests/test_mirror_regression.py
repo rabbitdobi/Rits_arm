@@ -166,7 +166,7 @@ class HandTests(unittest.TestCase):
         self.assertEqual(json.loads(r.lines[-2])["tracking"], "HOLD")
 
     def test_wrist_median_and_clear_on_pause_or_missing(self):
-        link = HandLink(FakePort(), wrist_cal=dict(palm=0, back=180, neutral=90))
+        link = HandLink(FakePort(), steady=False, wrist_cal=dict(palm=0, back=180, neutral=90))
         for i, deg in enumerate([90, 90, 165]):
             link.update(frame(i, twist_deg=deg), i * .1)
         self.assertEqual(link.wrist_value, 90)
