@@ -88,7 +88,7 @@ def measure(bus, limits, joints, path=PATH, ask=input):
         ends, poses = [], []
         for side in ("one way", "the other way"):
             ask(f"ID {m:03} {JOINTS[m]}: turn it {side}, hold it there, press Enter (Ctrl+C cancels): ")
-            poses.append(bus.capture(limits, tolerance=25))
+            poses.append(bus.capture(limits, tolerance=25, joints=(m,)))
             ends.append(poses[-1][m])
             print(f"  read {ends[-1]}")
         moved = [j for j in JOINTS if j != m and abs(poses[0][j] - poses[1][j]) > 20 * COUNTS_PER_DEG]
@@ -100,7 +100,8 @@ def measure(bus, limits, joints, path=PATH, ask=input):
             raise DemoError(f"ID {m:03}: only {span:.0f} deg between the two ends. Nothing saved; start again")
         # The count jumps between 4095 and 0; the allowed side would be the wrong one.
         ask(f"  {span:.0f} deg of travel. Turn it to the middle of that travel, press Enter: ")
-        here = bus.capture(limits, tolerance=25)[m]
+        last = bus.capture(limits, tolerance=25, joints=(m,))
+        here = last[m]
         if not min(ends) < here < max(ends):
             raise DemoError(f"ID {m:03}: the middle reads {here}, not between {min(ends)} and {max(ends)}: its "
                             "travel crosses the motor's 0/4095 mark. Nothing saved")
@@ -115,4 +116,8 @@ def measure(bus, limits, joints, path=PATH, ask=input):
     print(f"Saved {path}:")
     for m, (low, high) in sorted(saved.items()):
         print(f"  ID {m:03} {JOINTS[m]}: {low}..{high} ({(high - low) / COUNTS_PER_DEG:.0f} deg)")
+    for j in JOINTS:
+        if not limits[j][0] <= last[j] <= limits[j][1]:
+            print(f"NOTE: ID {j:03} {JOINTS[j]} reads {last[j]}, past its 0/4095 mark. The measurement is fine, "
+                  "but bend it back before mirroring (check the number with ./demo.sh check)")
     return saved

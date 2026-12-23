@@ -178,14 +178,17 @@ class ArmBus:
                 raise DemoError(f"ID {motor:03}: Secondary ID is set; disable it (255) in Wizard")
         return limits
 
-    def capture(self, limits, tolerance=START_TOLERANCE):
+    def capture(self, limits, tolerance=START_TOLERANCE, joints=tuple(JOINTS)):
+        """All four positions with torque off; only `joints` must be still and within limits."""
         if any(self.read(motor, TORQUE_ENABLE) for motor in JOINTS):
             raise DemoError("Torque must be off on all four motors during teaching")
         pose = self.positions()
         time.sleep(INTERVAL)
-        require_near(pose, self.positions(), tolerance, "Hold the arm still while capturing")
-        for motor, value in pose.items():
-            low, high = limits[motor]
+        again = self.positions()
+        require_near({m: pose[m] for m in joints}, {m: again[m] for m in joints}, tolerance,
+                     "Hold the arm still while capturing")
+        for motor in joints:
+            value, (low, high) = pose[motor], limits[motor]
             if not low <= value <= high:
                 raise DemoError(f"ID {motor:03} reads {value}, outside {low}..{high}: it was turned past its "
                                 "0/4095 mark while loose. Run ./demo.sh reboot-motors to reset the count, "

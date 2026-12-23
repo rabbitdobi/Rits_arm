@@ -9,7 +9,7 @@ from test_arm_mirror import Rig, world
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cable_limits as cl
 import linux_teleop as lt
-from xm430_arm_demo import DemoError
+from xm430_arm_demo import ArmBus, DemoError
 
 FULL = {m: (0, 4095) for m in (1, 2, 3, 4)}
 
@@ -18,7 +18,7 @@ class FakeBus:
     def __init__(self, readings):
         self.readings = iter(readings)
 
-    def capture(self, limits, tolerance):
+    def capture(self, limits, tolerance, joints):
         return dict.fromkeys(FULL, next(self.readings))
 
 
@@ -37,6 +37,21 @@ class CableLimitTests(unittest.TestCase):
         self.assertEqual(cl.load(self.path), {1: (1557, 2543)})   # 5 deg inside both ends
         self.measure([900, 1800, 1300], joints=(3,))              # joint 1 is kept
         self.assertEqual(cl.load(self.path), {1: (1557, 2543), 3: (957, 1743)})
+
+    def test_loose_wrist_does_not_stop_a_base_measurement(self):
+        bus = ArmBus.__new__(ArmBus)                               # bench 2026-12-23: ID 004 read -64
+        poses = [{1: b, 2: 837, 3: 1048, 4: w} for b, w in
+                 ((1492, 23), (1492, 60), (2600, -64), (2600, -120), (2000, -64), (2000, -64))]
+        with patch.object(bus, "read", return_value=0), patch("time.sleep"), \
+                patch.object(bus, "positions", side_effect=poses), patch("builtins.print") as out:
+            cl.measure(bus, FULL, (1,), self.path, ask=lambda _: "")
+        self.assertEqual(cl.load(self.path), {1: (1549, 2543)})
+        self.assertIn("ID 004", str(out.call_args_list[-1]))
+        for pose in ({1: -5, 2: 9, 3: 9, 4: 9}, {1: 9, 2: 9, 3: 9, 4: -64}):
+            joints = (1,) if pose[1] < 0 else None                 # the measured one; or all, as before a run
+            with patch.object(bus, "read", return_value=0), patch("time.sleep"), \
+                    patch.object(bus, "positions", return_value=pose), self.assertRaises(DemoError):
+                bus.capture(FULL, **({"joints": joints} if joints else {}))
 
     def test_bad_measurements_save_nothing(self):
         for readings in ([2000, 2050], [3900, 300, 4050]):        # a slip; across 0/4095
