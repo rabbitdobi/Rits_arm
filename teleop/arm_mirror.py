@@ -787,7 +787,7 @@ class MirrorControl:
         if self.depth_guard or self.audit_overlap or self.elbow_consensus:
             entry.update(depth_status=self.depth_status, shadow_elbow=self.shadow_elbow,
                          recovered_elbow=self.recovered)
-        self.log(json.dumps(entry, separators=(",", ":")))
+        self.log(json.dumps(entry, separators=(",", ":"), default=str))
 
     def _try_engage(self, now):
         # The first start needs a steady pose (it defines the mapping). Resuming keeps the

@@ -76,6 +76,24 @@ class PalmLength(unittest.TestCase):
         self.assertLess(bad["features"][1], 1.15 * good["features"][1])      # was 2.5 times
 
 
+class LogTests(unittest.TestCase):
+    def test_targets_can_be_written_however_long_the_hand_is_seen(self):
+        # 2026-12-23 17:50: after 30 frames with a hand a numpy bool ended the run.
+        import json
+        import main
+        from palm_angle import PalmAngle
+        from unified_control import UnifiedController
+        c, auto, palm = UnifiedController(), AutoFingerRange(), PalmAngle()
+        base = np.random.default_rng(1).normal(0, .03, (21, 3))
+        for i in range(80):
+            points = [NS(x=x, y=y, z=z) for x, y, z in base * (1 + .5 * math.sin(i / 5))]
+            targets = c.update(points, None, i * 60.0)
+            apply(auto, c, targets, points, arm(), i * 60.0, palm)
+            json.dumps(targets, allow_nan=False)
+        self.assertEqual(json.loads(json.dumps(dict(a=np.bool_(True), b=np.float64(2), c=np.arange(2)),
+                                               default=main.plain)), dict(a=True, b=2, c=[0, 1]))
+
+
 class Range(unittest.TestCase):
     def feed(self, auto, unified, values, start=0):
         for i, v in enumerate(values):

@@ -715,7 +715,7 @@ def run_mirror(bus, limits, args, stack):
                   else f"Hand wrist stops {wrist_cal}; initial command starts near neutral {wrist_cal['neutral']}.")
         hand = HandLink(hand_port, wrist=wrist_on, wrist_sign=args.wrist_sign, timed_slew=args.timed_hand,
                         wrist_gain=args.wrist_gain, wrist_cal=wrist_cal, wrist_fixed=wrist_fixed,
-                        log=lambda entry: hand_log.write(json.dumps(entry) + "\n"))
+                        log=lambda entry: hand_log.write(json.dumps(entry, default=str) + "\n"))
         controller = MirrorWithHand(live, hand)
     if args.log_depth_patches:
         vision.append("--log-depth-patches")

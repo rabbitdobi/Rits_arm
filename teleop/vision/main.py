@@ -100,6 +100,11 @@ WORLD_JOINTS = {"Left_Shoulder": 11, "Right_Shoulder": 12, "Left_Elbow": 13, "Ri
                 "Left_Index": 19, "Right_Index": 20, "Left_Hip": 23, "Right_Hip": 24}
 
 
+def plain(value):
+    """numpy values in the logs: one of them ended a run with the arm held out (2026-12-23 17:50)."""
+    return value.tolist() if hasattr(value, "tolist") else str(value)
+
+
 def world_points(landmarks, right_only=False):
     """Pose world landmarks as {name: {x, y, z, visibility}} in metres, or None."""
     if landmarks is None or len(landmarks) != 33:
@@ -450,7 +455,7 @@ def run(args, live=None):
                 if args.log_depth_patches:
                     from depth_patch import encode
                     logged_arm = dict(logged_arm, right_depth_patch=encode(cap.raw, cap.scale, logged_arm["points"]))
-                human_log.write(json.dumps(logged_arm, allow_nan=False, separators=(",", ":")) + "\n")
+                human_log.write(json.dumps(logged_arm, allow_nan=False, default=plain, separators=(",", ":")) + "\n")
                 write_human_arm_csv(human_writer, frame["human_arm"])
                 laps.lap("arm")
             if controller is not None:
@@ -465,7 +470,7 @@ def run(args, live=None):
                                          delta_cm=None, calibration=None, calibration_samples=0)
                 frame["control"] = control_frame
                 control_log.write(json.dumps(dict(timestamp_ms=timestamp_ms, **control_frame),
-                                             allow_nan=False, separators=(",", ":")) + "\n")
+                                             allow_nan=False, default=plain, separators=(",", ":")) + "\n")
             if unified is not None:
                 world = None if index is None else result.hand_world_landmarks[index]
                 frame["targets"] = unified.update(world, frame.get("depth"), timestamp_ms)
@@ -478,7 +483,7 @@ def run(args, live=None):
                                (cap.raw, cap.scale, tuple(getattr(cap.intrinsics, k) for k in
                                                           ("fx", "fy", "ppx", "ppy"))) if args.realsense else None,
                                (frame.get("human_arm") or {}).get("points"))
-                target_log.write(json.dumps(frame["targets"], allow_nan=False, separators=(",", ":")) + "\n")
+                target_log.write(json.dumps(frame["targets"], allow_nan=False, default=plain, separators=(",", ":")) + "\n")
             laps.lap("targets")
             write_csv_frame(writer, frame)
             if depth_recorder is not None:
@@ -622,7 +627,7 @@ def run(args, live=None):
             if dashboard and painter.draw_ms:
                 record["dashboard_ms"] = round(painter.draw_ms[-1], 2)  # in its own thread, not in loop_ms
             timing.add(record)
-            timing_log.write(json.dumps(record, allow_nan=False, separators=(",", ":")) + "\n")
+            timing_log.write(json.dumps(record, allow_nan=False, default=plain, separators=(",", ":")) + "\n")
             if args.max_frames is not None and frame_index >= args.max_frames:
                 stop_reason = "frame_limit"
                 break

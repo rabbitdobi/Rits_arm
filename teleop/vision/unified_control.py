@@ -98,7 +98,8 @@ class UnifiedController:
         With the palm tilted towards the camera the model shrinks it from 10 to 4 cm (15% of the
         frames on 2026-12-23 15:32). Divided by that, a fist looks open and an open hand twice as wide.
         """
-        self.palms.append(float(length))
+        length = float(length)              # a numpy value would make palm_ok one too: not writable as JSON
+        self.palms.append(length)
         self.palm_ok = True
         if len(self.palms) < 30:
             return length
