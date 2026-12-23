@@ -208,7 +208,8 @@ def arguments():
     zero.add_argument("--output", type=Path, default=HERE / "calibration" / "robot_zero.json")
     cable = commands.add_parser("cable-limits", help="Measure how far each joint may turn before a cable pulls")
     cable.add_argument("--arm-port", required=True)
-    cable.add_argument("--joints", default="1,2,3,4", help="Only these IDs; the others keep their limits")
+    cable.add_argument("--joints", default=",".join(map(str, cable_limits.REQUIRED)),
+                       help="IDs to measure (default: the base only); the others keep what they had")
     for name in ("teach", "release"):
         sub = commands.add_parser(name)
         sub.add_argument("--arm-port", required=True)
@@ -221,8 +222,8 @@ def arguments():
     mirror.add_argument("--gains", default="1,1,1,1", help="Robot degrees per human degree, per ID 1-4")
     mirror.add_argument("--range-deg",
                         help="Max travel each way from the start pose: one value, or four for IDs 1-4 "
-                             "(e.g. 90,45,60,45). Default 120 for a joint measured with ./demo.sh "
-                             "cable-limits, else 45. The measured limits always apply as well")
+                             "(e.g. 90,45,60,45). Default 120; 45 for the base until it is measured "
+                             "with ./demo.sh cable-limits. Measured limits always apply as well")
     mirror.add_argument("--absolute", action="store_true",
                         help="Copy actual shoulder/elbow/wrist angles using calibration/robot_zero.json. "
                              "Off by default: with this table-mounted arm a hanging upper arm would "
@@ -494,9 +495,10 @@ def run_mirror(bus, limits, args, stack):
             print("That is low without load: the battery may be nearly empty. Expect pauses.")
     for m in JOINTS:
         print(f"ID {m:03} {JOINTS[m]}: " + (f"cable limits {limits[m][0]}..{limits[m][1]}" if m in cable else
-              f"NO CABLE LIMIT MEASURED, +-{args.range_deg[m - 1]:g} deg from the start only"))
-    if set(cable) != set(JOINTS):
-        print("Watch the cables. Run ./demo.sh cable-limits once to protect them from any start pose.")
+              ("NO CABLE LIMIT MEASURED, " if m in cable_limits.REQUIRED else "no cable limit, ")
+              + f"+-{args.range_deg[m - 1]:g} deg from the start only"))
+    if not set(cable_limits.REQUIRED) <= set(cable):
+        print("Watch the cables. Run ./demo.sh cable-limits once: it measures how far the base may turn.")
     print("Mirror mode v2 (MediaPipe 3D skeleton).\n"
           f"Moving IDs {args.joints}, signs {args.signs}, gains {args.gains}, "
           f"+-{'/'.join(f'{r:g}' for r in args.range_deg)} deg from the start pose "

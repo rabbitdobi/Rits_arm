@@ -3,7 +3,8 @@
 The motors' own limits are 0..4095 and mirroring allowed +-120 degrees from wherever the arm was
 locked, so nothing kept a cable from being pulled. The limits here are absolute encoder
 positions: they hold whatever the start pose is. Measure again after moving a cable, a horn or
-the hand.
+the hand. Only the base needs a measurement (team decision 2026-12-23); the other joints are
+limited only if somebody measures them too.
 """
 import json
 from datetime import datetime
@@ -14,9 +15,10 @@ from xm430_arm_demo import JOINTS, DemoError
 PATH = Path(__file__).resolve().parent / "calibration" / "cable_limits.json"
 COUNTS_PER_DEG = 4096 / 360
 MARGIN_DEG = 5.0          # stay this far inside both measured ends (overshoot, sag)
+REQUIRED = (1,)           # joints ./demo.sh cable-limits measures unless told otherwise
 MIN_SPAN_DEG = 15.0       # a smaller measured travel is a slip of the hand
-UNMEASURED_RANGE_DEG = 45.0  # each way from the start, for a joint without a measured limit
-MEASURED_RANGE_DEG = 120.0
+UNMEASURED_RANGE_DEG = 45.0  # each way from the start, for a required joint not measured yet
+RANGE_DEG = 120.0         # each way from the start, for every other joint
 
 
 def load(path=PATH):
@@ -26,7 +28,7 @@ def load(path=PATH):
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
-        raise DemoError(f"{path} is unreadable ({exc}); run ./demo.sh cable-limits again") from exc
+        raise DemoError(f"{path} is unreadable ({exc}); delete it and run ./demo.sh cable-limits again") from exc
     try:
         if data["version"] != 1:
             raise ValueError("unknown version")
@@ -34,7 +36,7 @@ def load(path=PATH):
         if not set(out) <= set(JOINTS) or any(not 0 <= a < b <= 4095 for a, b in out.values()):
             raise ValueError("limits out of range")
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
-        raise DemoError(f"{path} is not valid ({exc}); run ./demo.sh cable-limits again") from exc
+        raise DemoError(f"{path} is not valid ({exc}); delete it and run ./demo.sh cable-limits again") from exc
     return out
 
 
@@ -48,7 +50,7 @@ def tighten(limits, cable):
 
 
 def default_ranges(cable):
-    return tuple(MEASURED_RANGE_DEG if m in cable else UNMEASURED_RANGE_DEG for m in JOINTS)
+    return tuple(UNMEASURED_RANGE_DEG if m in REQUIRED and m not in cable else RANGE_DEG for m in JOINTS)
 
 
 def fallback(limits, cable, start, ranges):

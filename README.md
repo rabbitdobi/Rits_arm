@@ -48,7 +48,7 @@ cd teleop
 ./demo.sh setup          # first time only
 ./demo.sh check          # read-only motor check, no movement
 ./demo.sh probe          # camera preview
-./demo.sh cable-limits   # once: measure how far each joint may turn
+./demo.sh cable-limits   # once: measure how far the base may turn
 ./demo.sh mirror --joints 3   # elbow only, for the first test
 ./demo.sh flash-hand     # once: upload the hand firmware
 ./demo.sh wrist-limits   # once: measure the hand's wrist stops

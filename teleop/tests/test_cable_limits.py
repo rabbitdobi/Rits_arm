@@ -53,7 +53,12 @@ class CableLimitTests(unittest.TestCase):
 
     def test_limits_only_tighten(self):
         self.assertEqual(cl.tighten({1: (1000, 3000), 2: (0, 4095)}, {1: (500, 2500)}), {1: (1000, 2500), 2: (0, 4095)})
-        self.assertEqual(cl.default_ranges({1: (0, 9), 3: (0, 9)}), (120, 45, 120, 45))
+
+    def test_only_the_base_needs_a_measurement(self):
+        self.assertEqual(cl.default_ranges({1: (0, 9)}), (120, 120, 120, 120))
+        self.assertEqual(cl.default_ranges({}), (45, 120, 120, 120))
+        with patch.object(sys, "argv", ["x", "cable-limits", "--arm-port", "p"]):
+            self.assertEqual(lt.arguments().joints, (1,))
 
     def test_start_outside_is_refused(self):
         cl.check_start({1: 2000}, {1: (1500, 2500)}, {1: 0})
