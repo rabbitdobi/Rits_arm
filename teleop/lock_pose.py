@@ -13,6 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import arm_side
 import cable_limits
 from arm_mirror import (EFFORT_S, SHOULDER_BOARD_COUNTS, STALL_LIGHT_COUNTS, TIRED_MA, TIRED_STRAIN_MA)
 from xm430_arm_demo import (GOAL_POSITION, JOINTS, PROFILE_ACCELERATION, PROFILE_VELOCITY, STATUS_RETURN_LEVEL,
@@ -64,7 +65,7 @@ class PoseLock:
     def hint(self, m):
         if m in self.cable and m == 1:
             return f"about {sum(self.cable[m]) // 2}"
-        return HINTS[m]
+        return "as it should start" if getattr(self.bus, "over", False) else HINTS[m]
 
     def lock(self, m):
         """Hold motor m where it is now. Returns its position."""
@@ -123,10 +124,11 @@ def save(pose, path=PATH):
                                     pose={str(m): v for m, v in pose.items()}), indent=2) + "\n", encoding="utf-8")
 
 
-def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monotonic, goals=None,
+def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monotonic, goals=None,
         menu=None):
     """goals: the pose the motors already hold (after go-pose). menu: started from the menu, which can go on
     to mirroring. Only r loosens the arm; Enter never does once all joints are locked."""
+    path = path or arm_side.own(PATH)
     menu = bool(os.environ.get("ARM_MENU")) if menu is None else menu
     choices = ("  2 Enter   start mirroring, wrist fixed      3 Enter   start mirroring, wrist follows\n" if menu else "") + (
         "  s Enter   save this as the start pose        b Enter   correct the last joint\n"
@@ -179,7 +181,8 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=PATH, clock=time.monot
             except DemoError as why:
                 print(f"NOT saved. {why}")
                 continue
-            save(lock.goals, path.with_name("start_pose.json"))
+            save(lock.goals, go_pose.PATH if path == PATH else path.with_name(
+                path.name.replace("locked_pose", "start_pose") if "locked_pose" in path.name else "start_pose.json"))
             print(f"Saved as the start pose: {dict(sorted(lock.goals.items()))}")
         elif text and waiting:
             print("Press Enter alone to lock this joint, or b to go back")

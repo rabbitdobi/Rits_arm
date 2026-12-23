@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import arm_side
 import cable_limits
 import go_pose
 from lock_pose import MIRROR_FIXED, MIRROR_FOLLOW
@@ -25,6 +26,8 @@ KEYS = """
   2  mirror, wrist fixed at {wrist:<3}  THE ARM MOVES BY ITSELF, then follows you (cup)
   3  mirror, wrist follows       the same, wrist turns with your hand (bottle)
   4  set a pose by hand          lock joint by joint; s saves a new start pose
+  c  calibrate                   after mounting: side, base range, start pose
+  t  test one joint              THE ARM MOVES BY ITSELF, then one joint follows you
   r  release   b  reboot motors   u  upload logs   w  change the fixed wrist angle
   p  update the program           Enter  check again   q  quit"""
 
@@ -52,7 +55,7 @@ def look(port):
             return read_state(bus)
         finally:
             bus.close()
-    except (DemoError, OSError, ImportError) as exc:
+    except (DemoError, OSError, ImportError, RuntimeError) as exc:
         return f"{exc}\n  No answer from the motors: is the 12 V power on, and no other program using the arm?"
 
 
@@ -73,6 +76,8 @@ def problems(state, cable, limits=None):
         elif m in cable_limits.REQUIRED and m in cable and not cable[m][0] <= s["pos"] <= cable[m][1]:
             out.append(("position", f"ID {m:03} {JOINTS[m]}: {s['pos']} is outside its cable limits "
                                     f"{cable[m][0]}..{cable[m][1]}. Turn it back by hand"))
+    if arm_side.wrong_way(state[2]["pos"]) and state[2]["pos"] <= 4095:
+        out.append(("position", f"ID 002 shoulder: {arm_side.WRONG_WAY}"))
     volts = min(s["volts"] for s in state.values())
     if volts < (LOW_VOLTS_HELD if locked else LOW_VOLTS):
         out.append(("supply", f"supply only {volts:.1f} V: charge the Kobuki battery"))
@@ -156,23 +161,32 @@ class Menu:
         """Show the state, take one key. False to quit; "restart" after an update."""
         try:
             cable = cable_limits.load()
-            go_pose.load()
-        except DemoError as exc:
+        except (DemoError, RuntimeError) as exc:
             print(f"\n  !! {exc}")
             cable = {}
+        try:
+            go_pose.load()
+            if arm_side.current() == "over":
+                print("\n  Arm works over the top")
+        except (DemoError, RuntimeError) as exc:
+            print(f"\n  !! {exc}")
         state = self.look(self.port)
         show(state, cable)
         print(KEYS.format(wrist=self.wrist))
         key = self.ask("> ").strip().lower()
         moves = {"1": ("go-pose",), "2": ("mirror-hand", "--auto-start", "--fix-wrist", str(self.wrist)),
-                 "3": ("mirror-hand", "--auto-start"), "4": ("lock-pose",)}
+                 "3": ("mirror-hand", "--auto-start"), "4": ("lock-pose",), "c": ("calibrate",)}
         steps = {"r": "release", "b": "reboot-motors", "u": "upload"}
-        if key in moves:
-            if self.prepare(cable, by_hand=key == "4"):
+        if key == "t":
+            joint = self.ask("Joint 1 base, 2 shoulder, 3 elbow, 4 wrist pitch: ").strip()
+            if joint in ("1", "2", "3", "4") and self.prepare(cable):
+                self.run("mirror", "--auto-start", "--joints", joint)
+        elif key in moves:
+            if self.prepare(cable, by_hand=key in "4c"):
                 code = self.run(*moves[key])
                 # 2 or 3 was chosen while the arm was held: go on without loosening it.
                 follow = {MIRROR_FIXED: "2", MIRROR_FOLLOW: "3"}.get(code)
-                if follow and key in "14":
+                if follow and key in "14c":
                     self.run(*moves[follow])
         elif key in steps:
             self.run(steps[key])

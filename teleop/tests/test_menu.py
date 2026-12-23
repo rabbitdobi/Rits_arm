@@ -84,6 +84,17 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(ran, [("lock-pose",)])
         self.assertEqual(self.use(["4", "q"], ["no port"])[0], [])
 
+    def test_calibrate_and_one_joint_test(self):
+        ran, _ = self.use(["c", "t", "2", "t", "9", "q"], [state(j1=2600)])
+        self.assertEqual(ran, [("calibrate",)])             # by hand: allowed; moving: base out of range
+        ran, _ = self.use(["t", "2", "t", "9", "q"], [state()])
+        self.assertEqual(ran, [("mirror", "--auto-start", "--joints", "2")])
+
+    def test_remounted_arm_only_calibrates(self):
+        ran, text = self.use(["1", "2", "c", "q"], [state(j2=2794)])
+        self.assertEqual(ran, [("calibrate",)])
+        self.assertIn("leans to the other side", text)
+
     def test_a_failed_release_does_not_go_on(self):
         with redirect_stdout(io.StringIO()):
             m = menu.Menu("p", None, lambda *a: 1, lambda _: state(locked=True), Path("/nonexistent/x.json"))

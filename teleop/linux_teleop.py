@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import time
 
+import arm_side
 import cable_limits
 from xm430_arm_demo import (
     ArmBus, DemoError, JOINTS, MAX_DEMO_TRAVEL, START_TOLERANCE,
@@ -213,6 +214,8 @@ def arguments():
     lock = commands.add_parser("lock-pose", help="Set the pose joint by joint: turn one by hand, Enter locks it")
     lock.add_argument("--arm-port", required=True)
     lock.add_argument("--order", default="1,2,3,4", help="All four IDs in the order to lock them")
+    guided = commands.add_parser("calibrate", help="After mounting the arm: leaning side, base range, start pose")
+    guided.add_argument("--arm-port", required=True)
     go = commands.add_parser("go-pose", help="The arm moves slowly by itself to the start pose and stays there")
     go.add_argument("--arm-port", required=True)
     for name in ("teach", "release"):
@@ -223,7 +226,8 @@ def arguments():
     mirror = commands.add_parser("mirror", help="Copy right-arm joint angles to the arm; no teaching")
     mirror.add_argument("--arm-port", required=True)
     mirror.add_argument("--joints", default="1,2,3,4", help="Motor IDs to move, e.g. 1 or 1,2 (others hold)")
-    mirror.add_argument("--signs", default="1,1,1,1", help="Direction per ID 1-4: 1 or -1")
+    mirror.add_argument("--signs", help="Direction per ID 1-4: 1 or -1 (default 1,1,1,1; 1,1,-1,-1 when the arm "
+                                        "works over the top)")
     mirror.add_argument("--gains", default="1,1,1,1", help="Robot degrees per human degree, per ID 1-4")
     mirror.add_argument("--range-deg",
                         help="Max travel each way from the start pose: one value, or four for IDs 1-4 "
@@ -314,7 +318,8 @@ def arguments():
     if args.command == "mirror":
         try:
             args.joints = tuple(int(v) for v in args.joints.split(","))
-            args.signs = tuple(int(v) for v in args.signs.split(","))
+            args.signs = (tuple(int(v) for v in args.signs.split(",")) if args.signs
+                          else arm_side.signs(arm_side.current()))
             args.gains = tuple(float(v) for v in args.gains.split(","))
             if args.range_deg is not None:
                 ranges = tuple(float(v) for v in args.range_deg.split(","))
@@ -385,6 +390,11 @@ def main():
 
                 stack.callback(report_hold, bus, args.arm_port)
                 return lock_pose.run(bus, limits, args.order)
+            if args.command == "calibrate":
+                import calibrate
+
+                stack.callback(report_hold, bus, args.arm_port)
+                return calibrate.run(bus, limits)
             if args.command == "go-pose":
                 import go_pose
                 import lock_pose
@@ -465,6 +475,10 @@ def run_mirror(bus, limits, args, stack):
 
     cable = cable_limits.load()
     motor_limits, limits = limits, cable_limits.tighten(limits, cable)
+    if bus.over:
+        if args.absolute:
+            raise DemoError("--absolute does not work with the arm over the top")
+        limits[2] = (limits[2][0], min(limits[2][1], arm_side.SHOULDER_TOP))
     if args.range_deg is None:
         args.range_deg = cable_limits.default_ranges(cable)
     held = False
@@ -569,6 +583,8 @@ def run_mirror(bus, limits, args, stack):
         pose = bus.positions()
     if not held:
         stack.callback(report_hold, bus, args.arm_port)
+    if arm_side.wrong_way(pose[2]):
+        raise DemoError(f"ID 002 shoulder is at {pose[2]}: {arm_side.WRONG_WAY}. Mirror cancelled.")
     # enable() accepts 25 counts of drift after this reading: stay that far inside.
     cable_limits.check_start(pose, limits, cable, inside=25)
     floor = args.shoulder_floor
@@ -602,7 +618,7 @@ def run_mirror(bus, limits, args, stack):
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     log_path = out_dir / f"mirror-{stamp}.jsonl"
     log_file = stack.enter_context(log_path.open("x", encoding="utf-8"))
-    log_file.write(json.dumps(dict(kind="settings", version=2, joints=args.joints, signs=args.signs,
+    log_file.write(json.dumps(dict(kind="settings", version=2, side="over" if bus.over else "under", joints=args.joints, signs=args.signs,
                                    gains=args.gains, range_deg=args.range_deg, speed_deg=args.speed_deg,
                                    robot_zero=robot_zero, shoulder_down_deg=args.shoulder_down_deg,
                                    shoulder_board=args.shoulder_board or None,

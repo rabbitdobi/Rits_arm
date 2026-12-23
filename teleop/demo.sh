@@ -177,6 +177,11 @@ PY
         shift
         python linux_teleop.py lock-pose --arm-port "$ARM" "$@"
         ;;
+    calibrate)
+        # After mounting the arm: which way it leans, how far the base may turn, the start pose.
+        need_port "$ARM"
+        python linux_teleop.py calibrate --arm-port "$ARM"
+        ;;
     go-pose)
         # The arm moves by itself, slowly, to the start pose and stays locked there.
         need_port "$ARM"
@@ -354,6 +359,7 @@ Usage: ./demo.sh           the menu: state of the arm and the everyday steps in 
            again after moving a cable; --joints 1,3 to limit other joints too)
   lock-pose  set the pose joint by joint: turn one by hand, Enter locks it, then the next;
            with all four locked the arm holds itself (e.g. for a photo)
+  calibrate  after mounting the arm: leaning side, base range and start pose, step by step
   go-pose  THE ARM MOVES BY ITSELF, slowly, to the start pose and stays there
            (mirror-hand --auto-start does the same and then starts mirroring)
   zero     record the robot's straight-arm pose once: mirror then copies actual angles

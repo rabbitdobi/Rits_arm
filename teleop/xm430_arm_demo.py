@@ -4,6 +4,8 @@ import argparse
 import sys
 import time
 
+import arm_side
+
 
 JOINTS = {1: "base", 2: "shoulder", 3: "elbow", 4: "wrist pitch"}
 MODEL_NUMBER = 1020
@@ -39,6 +41,8 @@ class DemoError(RuntimeError):
 
 
 class ArmBus:
+    over = False    # the arm leans over the top: the shoulder count is turned around, see arm_side
+
     def __init__(self, sdk, device):
         self.sdk = sdk
         self.port = sdk.PortHandler(device)
@@ -52,6 +56,14 @@ class ArmBus:
             self.close()
             raise
         self.torque_may_be_on = False
+        self.over = arm_side.current() == "over"
+
+    def _turn(self, motor, address, value):
+        """Shoulder position between the motor and this program; the same both ways."""
+        if self.over and motor == arm_side.SHOULDER and address in (GOAL_POSITION, PRESENT_POSITION):
+            value = value - (1 << 32) if value >= 1 << 31 else value
+            return (4095 - value) & 0xFFFFFFFF
+        return value
 
     def close(self):
         self.port.closePort()
@@ -68,7 +80,7 @@ class ArmBus:
         reader = self.packet.read1ByteTxRx if size == 1 else self.packet.read4ByteTxRx
         value, result, error = reader(self.port, motor, address)
         self.check(motor, f"read address {address}", result, error & ~ALERT)
-        return value
+        return self._turn(motor, address, value)
 
     def check_hardware(self, motor):
         code = self.read_any(motor, HARDWARE_ERROR)
@@ -91,11 +103,11 @@ class ArmBus:
         reader = self.packet.read1ByteTxRx if size == 1 else self.packet.read4ByteTxRx
         value, result, error = reader(self.port, motor, address)
         self.check(motor, f"read address {address}", result, error)
-        return value
+        return self._turn(motor, address, value)
 
     def write(self, motor, address, value, size=1):
         writer = self.packet.write1ByteTxRx if size == 1 else self.packet.write4ByteTxRx
-        result, error = writer(self.port, motor, address, value)
+        result, error = writer(self.port, motor, address, self._turn(motor, address, value))
         self.check(motor, f"write address {address}", result, error)
 
     def positions(self):
@@ -134,11 +146,13 @@ class ArmBus:
             current = self._sync_read.getData(motor, PRESENT_CURRENT, 2)
             if current >= 1 << 15:
                 current -= 1 << 16
+            if self.over and motor == arm_side.SHOULDER:
+                current = -current
             telemetry[motor] = dict(
                 current_ma=round(current * 2.69, 2),
                 voltage_v=self._sync_read.getData(motor, PRESENT_VOLTAGE, 2) / 10,
                 temperature_c=self._sync_read.getData(motor, PRESENT_TEMPERATURE, 1))
-            value = self._sync_read.getData(motor, PRESENT_POSITION, 4)
+            value = self._turn(motor, PRESENT_POSITION, self._sync_read.getData(motor, PRESENT_POSITION, 4))
             readings[motor] = value - (1 << 32) if value >= 1 << 31 else value
         self.telemetry = telemetry
         return readings
@@ -167,6 +181,8 @@ class ArmBus:
             torque = self.read(motor, TORQUE_ENABLE)
             low = self.read(motor, MIN_POSITION, 4)
             high = self.read(motor, MAX_POSITION, 4)
+            if self.over and motor == arm_side.SHOULDER:
+                low, high = 4095 - high, 4095 - low
             limits[motor] = (low, high)
             print(f"{motor:03} {joint}: mode={mode}, drive={drive}, torque={torque}, limits={low}..{high}",
                   flush=True)
@@ -225,7 +241,8 @@ class ArmBus:
     def send_pose(self, pose):
         writer = self.sdk.GroupSyncWrite(self.port, self.packet, GOAL_POSITION, 4)
         for motor, value in pose.items():
-            if not writer.addParam(motor, list((int(value) & 0xFFFFFFFF).to_bytes(4, "little"))):
+            if not writer.addParam(motor, list((self._turn(motor, GOAL_POSITION, int(value)) & 0xFFFFFFFF)
+                                                .to_bytes(4, "little"))):
                 raise DemoError(f"Could not queue position for ID {motor:03}")
         self.check(None, "send positions", writer.txPacket(), 0)
 

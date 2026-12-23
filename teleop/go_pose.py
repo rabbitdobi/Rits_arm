@@ -7,6 +7,7 @@ import json
 import time
 from pathlib import Path
 
+import arm_side
 from arm_mirror import LIFT_STRAIN_MA, LIFT_STRAIN_S, SHOULDER_BOARD_COUNTS, STALL_LIGHT_COUNTS
 from cable_limits import REQUIRED
 from lock_pose import typed
@@ -24,14 +25,19 @@ MAX_MA = 1300
 STUCK_S = 0.5
 LOWEST_SHOULDER = SHOULDER_BOARD_COUNTS + 50   # a start pose must be clear of the table
 THERE = 45                 # counts: closer than this to the target, nothing has to move
+LONGEST = 1700             # counts, 150 deg: a longer way is the wrong way round and winds up the cables
 ARRIVED = 60               # counts; the shoulder rests a little below its goal
 
 
-def load(path=PATH):
+def load(path=None):
+    side = "under" if path else arm_side.current()
+    path = path or arm_side.own(PATH)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         pose = {int(m): int(v) for m, v in data["pose"].items()}
     except FileNotFoundError:
+        if side == "over":
+            raise DemoError("No start pose for this side yet: calibrate first (c in the menu, or ./demo.sh calibrate)")
         return dict(DEFAULT)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise DemoError(f"{path} is not valid ({exc}); delete it to use the built-in start pose") from exc
@@ -47,14 +53,23 @@ def refuse(target, limits, now=None, cable=None):
             raise DemoError(f"Start pose: ID {m:03} {v} is outside the motor's {limits[m][0]}..{limits[m][1]}")
     if target[2] < LOWEST_SHOULDER:
         raise DemoError(f"Start pose: shoulder {target[2]} is too close to the table, {LOWEST_SHOULDER} or more needed")
+    if now and arm_side.wrong_way(now[2]):
+        raise DemoError(f"ID 002 shoulder is at {now[2]}: {arm_side.WRONG_WAY}")
+    for m, v in target.items() if now else ():
+        if abs(v - now[m]) > LONGEST:
+            raise DemoError(f"ID {m:03} {JOINTS[m]} would turn {abs(v - now[m]) * 360 // 4096} deg (from {now[m]} to {v}) "
+                            "and pull its cables: bring it closer by hand first. If it already looks right, its "
+                            "count is a turn off: reboot the motors")
     for m in REQUIRED if now else ():
         if m in (cable or {}) and not cable[m][0] <= now[m] <= cable[m][1]:
             raise DemoError(f"ID {m:03} {JOINTS[m]} is at {now[m]}, outside its cable limits {cable[m][0]}..{cable[m][1]}: "
                             "turn it back by hand first, then start again")
 
 
-def order(now, target):
+def order(now, target, over=False):
     up = {m: target[m] > now[m] for m in JOINTS}
+    if over:    # the elbow folds down: raise the shoulder before it, lower the shoulder after it
+        return ([2, 3] if up[2] else [3, 2]) + [4, 1]
     return [m for m in (3, 2) if up[m]] + [m for m in (3, 2) if not up[m]] + [4, 1]
 
 
@@ -69,7 +84,7 @@ def move(bus, start, target, key=typed, clock=time.monotonic):
         bus.write(m, PROFILE_ACCELERATION, 5, 4)
     present, strain = dict(start), None
     try:
-        for m in order(start, target):
+        for m in order(start, target, getattr(bus, "over", False)):
             print(f"  ID {m:03} {JOINTS[m]}: {goal[m]} -> {target[m]}", flush=True)
             before, stuck, arrived = clock(), None, None
             while True:
@@ -152,6 +167,8 @@ def hold_here(bus, goal, present):
 def go(bus, limits, target, cable=None, key=typed, ask=input, clock=time.monotonic):
     """Move the arm to `target` from where it lies or is locked. Returns the goals; motors stay locked."""
     now, held = bus.positions(), locked(bus)
+    if getattr(bus, "over", False) and not set(REQUIRED) <= set(cable or {}):
+        raise DemoError("The base range is not measured for this side yet: calibrate first")
     refuse(target, limits, now, cable)
     if held:
         bus.torque_may_be_on = True

@@ -161,7 +161,8 @@ class GoPoseTests(unittest.TestCase):
     def test_start_pose_file(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "start_pose.json"
-            self.assertEqual(gp.load(path), gp.DEFAULT)
+            with patch.object(gp.arm_side, "current", return_value="under"), patch.object(gp, "PATH", path):
+                self.assertEqual(gp.load(), gp.DEFAULT)
             lp.save({1: 1900, 2: 1100, 3: 1700, 4: 500}, path)
             self.assertEqual(gp.load(path), {1: 1900, 2: 1100, 3: 1700, 4: 500})
             for text in ("{", "[]", '{"pose": {"1": 5}}', '{"pose": {"1": 5, "2": 5, "3": 5, "4": 9999}}'):

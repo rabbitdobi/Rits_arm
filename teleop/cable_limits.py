@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import arm_side
 from xm430_arm_demo import JOINTS, DemoError
 
 PATH = Path(__file__).resolve().parent / "calibration" / "cable_limits.json"
@@ -21,8 +22,9 @@ UNMEASURED_RANGE_DEG = 45.0  # each way from the start, for a required joint not
 RANGE_DEG = 120.0         # each way from the start, for every other joint
 
 
-def load(path=PATH):
-    """{motor: (low, high)} with the margin already applied; {} when never measured."""
+def load(path=None):
+    """{motor: (low, high)} with the margin already applied; {} when never measured on this side."""
+    path = path or arm_side.own(PATH)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -72,8 +74,9 @@ def check_start(pose, limits, cable, inside=0):
                             f"turn it so the number goes {way}, then start again. Mirror cancelled.")
 
 
-def measure(bus, limits, joints, path=PATH, ask=input):
+def measure(bus, limits, joints, path=None, ask=input):
     """Read both safe ends of each joint, moved by hand. Joints not measured keep their old limits."""
+    path = path or arm_side.own(PATH)
     try:
         saved = load(path)
     except DemoError:
