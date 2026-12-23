@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-word launcher for the Linux arm demo. Run from anywhere:
+# Launcher for the Linux arm demo. Run from anywhere: ./demo.sh alone opens the menu, or
 #   ./demo.sh check | camera | teach | arm | mirror | mirror-hand | hand | both | release
 # Override ports or the calibration file with ARM=..., HAND=..., CAL=... before the command.
 set -euo pipefail
@@ -45,7 +45,16 @@ latest_cal() {
     fi
 }
 
-case "${1:-help}" in
+step="${1:-}"
+if [[ -z "$step" ]]; then   # nothing given: the menu, or the list of steps when not in a terminal
+    if [[ -t 0 && -f .venv/bin/activate ]]; then step=menu; else step=help; fi
+fi
+case "$step" in
+    menu)
+        # State of the arm and all everyday steps in one window.
+        export ARM HAND
+        python menu.py "$ARM"
+        ;;
     migrate)
         # Once, after the folder linux-demo was renamed to teleop: move this computer's own
         # files (calibration, logs, upload record), which git does not track.
@@ -328,7 +337,8 @@ PY
         ;;
     *)
         cat <<'EOF'
-Usage: ./demo.sh <step>
+Usage: ./demo.sh           the menu: state of the arm and the everyday steps in one window
+       ./demo.sh <step>
   migrate  move calibration and logs from the old linux-demo folder (once)
   setup    create .venv and install dependencies (first time only)
   check    read-only XM430 check (no motion)

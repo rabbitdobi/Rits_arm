@@ -53,6 +53,7 @@ cd teleop
 ./demo.sh flash-hand     # once: upload the hand firmware
 ./demo.sh wrist-limits   # once: measure the hand's wrist stops
 ./demo.sh mirror-hand    # whole arm and hand
+./demo.sh                # every day: a menu with the arm's state and all steps
 ```
 
 > **Before powering the arm**, read the [operating guide](docs/operating-guide.md).
