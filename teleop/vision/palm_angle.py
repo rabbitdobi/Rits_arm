@@ -1,16 +1,15 @@
 """Forearm rotation (palm direction) from the hand model, the D455 depth and the elbow's plane.
 
-Zero is anatomical: the palm faces along the elbow's hinge ("thumb towards the bend"), positive
-turns the palm up (supination). People reach about +-90 deg from there, so the angle has no
-wrap-around in use, and the robot's hand turns about its own arm plane in the same way. The
-earlier camera-based angle changed when the arm merely swung, sat outside the wrist's travel for
-half of the two 2026-12-23 runs, and crossed its +-180 border.
+The angle is measured from the elbow's hinge, so swinging the arm does not change it. Shoulder,
+elbow and wrist come from D455 depth: the body model's elbow plane was 30-60 deg off on
+2026-12-23. Palm to the camera read about -55 deg there and the back of the hand about +130, the
+whole reach of a forearm; the far side of the circle is never used.
 
-One picture cannot tell a palm tilted towards the camera from one tilted away: the hand model
-often returns the mirrored tilt, 180 deg off when the palm is seen edge-on. Both readings are
-kept and one is chosen per frame, by a plane fitted to the depth pixels on the palm, by the
-reach of a human forearm, and by the previous angle. (The body model's own hand points were
-tried as well: 51-75 deg median error against the depth plane. Not used.)
+One picture leaves several readings: the tilt may be mirrored in depth, and palm and back may be
+confused when the hand is seen edge-on. A plane fitted to the depth on the palm
+gives the tilt. All readings feed a probability over the circle, which moves on when evidence
+builds up. Choosing one reading per frame, close to the last one, locked on to a wrong one for
+8 s on the 14:27 run.
 """
 import math
 
@@ -18,12 +17,14 @@ import numpy as np
 
 PALM = (0, 1, 5, 9, 13, 17)
 FLIP = np.array([-1.0, -1.0, 1.0])   # normal of the same picture with the depth order reversed
-REACH_DEG = 95.0
 MIN_PIXELS = 25
-HINGE_SECONDS = 0.5                  # the elbow plane moves slowly; its landmarks are noisy
+HINGE_SECONDS = 0.5                  # the elbow plane moves slowly; its points are noisy
+HINGE_KEEP_SECONDS = 5.0
 FORGET_SECONDS = 1.0
-EDGE = 0.4                           # below this the picture does not tell the palm from the back
-KEEP = 1.0                           # cost per degree away from the previous angle
+MIDDLE_DEG, REACH_DEG = 40.0, 100.0  # middle of a forearm's reach, and how far it goes each way
+SERVO_ZERO_DEG = -50.0               # this angle is the robot wrist's palm stop
+BIN = 5.0
+GRID = np.arange(-180.0, 180.0, BIN)
 
 
 def _unit(a):
@@ -32,6 +33,10 @@ def _unit(a):
 
 def _wrap(deg):
     return (deg + 180.0) % 360.0 - 180.0
+
+
+def _bump(center, sigma):
+    return np.exp(-0.5 * (_wrap(GRID - center) / sigma) ** 2)
 
 
 def _about(axis, ref, normal):
@@ -93,72 +98,93 @@ def palm_plane(depth, scale, intrinsics, points):
     return _unit(np.array([slope[0], slope[1], -1.0]))
 
 
+def metric_arm(points):
+    """(shoulder, elbow, wrist) in camera metres from the depth-tracked points, or None."""
+    out = []
+    for name in ("Right_Shoulder", "Right_Elbow", "Right_Wrist"):
+        p = (points or {}).get(name) or {}
+        xyz = [p.get(k) for k in ("X_m", "Y_m", "Z_m")]
+        if not p.get("valid") or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in xyz):
+            return None
+        out.append(np.array(xyz, dtype=float))
+    s, e, w = out
+    if not (0.12 < np.linalg.norm(e - s) < 0.5 and 0.12 < np.linalg.norm(w - e) < 0.45):
+        return None
+    return out
+
+
 class PalmAngle:
     def __init__(self):
-        self.hinge = self.last = self.last_t = self.hinge_t = None
+        self.hinge = self.hinge_t = self.belief = self.last_t = None
+        reach = np.maximum(0.0, np.abs(_wrap(GRID - MIDDLE_DEG)) - REACH_DEG)
+        self.reach = np.exp(-0.5 * (reach / 25.0) ** 2) + 1e-3
 
-    def _track_hinge(self, arm, t):
+    def _track_hinge(self, upper, fore, t):
         """Palm direction at zero rotation: the elbow's hinge, kept while the arm is straight."""
-        cross = np.cross(arm[1], arm[0])
+        cross = np.cross(fore, upper)
         bend = float(np.linalg.norm(cross))
-        if self.hinge is None or t - self.hinge_t > 5.0:
-            if bend < 0.4:
-                self.hinge = None
-                return None
-            self.hinge = _unit(cross)
+        if self.hinge is None or t - self.hinge_t > HINGE_KEEP_SECONDS:
+            self.hinge = _unit(cross) if bend >= 0.4 else None
+            self.hinge_t = t
         elif bend > 0.3:
             step = 1 - math.exp(-max(0.0, min(0.5, t - self.hinge_t)) / HINGE_SECONDS)
             self.hinge = _unit(self.hinge + step * min(1.0, (bend - 0.3) / 0.4) * (_unit(cross) - self.hinge))
-        self.hinge_t = t
-        return self.hinge
+            self.hinge_t = t
 
-    def update(self, hand_world, arm_world, t, plane=None, min_visibility=0.5):
-        """(degrees, reason, details). t in seconds; plane from palm_plane()."""
+    def update(self, hand_world, arm_world, t, plane=None, arm=None, min_visibility=0.5):
+        """(degrees, reason, details). t in seconds; plane from palm_plane(), arm from metric_arm()."""
         if hand_world is None or len(hand_world) != 21:
             return None, "hand_unavailable", {}
-        names = ("Right_Shoulder", "Right_Elbow", "Right_Wrist")
-        if not arm_world or any(n not in arm_world for n in names):
-            return None, "elbow_not_seen", {}
-        if min(arm_world[n].get("visibility", 0) for n in names) < min_visibility:
-            return None, "elbow_not_seen", {}
-        shoulder, elbow, wrist = (np.array([arm_world[n][k] for k in "xyz"], dtype=float) for n in names)
-        if min(np.linalg.norm(elbow - shoulder), np.linalg.norm(wrist - elbow)) < 0.08:
-            return None, "forearm_too_short", {}
-        axis = _unit(wrist - elbow)
-        hinge = self._track_hinge((_unit(elbow - shoulder), axis), t)
-        if hinge is None:
+        if arm is not None:
+            fore = _unit(arm[2] - arm[1])
+            self._track_hinge(_unit(arm[1] - arm[0]), fore, t)
+        else:
+            names = ("Right_Elbow", "Right_Wrist")
+            if not arm_world or any(n not in arm_world or arm_world[n].get("visibility", 0) < min_visibility
+                                    for n in names):
+                return None, "elbow_not_seen", {}
+            elbow, wrist = (np.array([arm_world[n][k] for k in "xyz"], dtype=float) for n in names)
+            if np.linalg.norm(wrist - elbow) < 0.08:
+                return None, "forearm_too_short", {}
+            fore = _unit(wrist - elbow)
+        if self.hinge is None or t - self.hinge_t > HINGE_KEEP_SECONDS:
+            self.belief = None
             return None, "bend_elbow_once", {}
 
         hand = np.asarray(hand_world, dtype=float)
         palm = hand[list(PALM)]
-        order = np.cross(hand[5] - hand[0], hand[17] - hand[0])  # out of the palm of a right hand
+        order = _unit(np.cross(hand[5] - hand[0], hand[17] - hand[0]))  # out of the palm of a right hand
         normal = np.linalg.svd(palm - palm.mean(axis=0))[2][2]
         normal = normal if normal @ order >= 0 else -normal
-        # The depth plane is whichever side is seen: the palm if order points to the camera, else
-        # the back. Seen nearly edge-on, either may be.
-        facing = -order[2] / max(float(np.linalg.norm(order)), 1e-9)
-        sides = [] if plane is None else [plane, -plane] if abs(facing) < EDGE else [plane if facing > 0 else -plane]
-        if self.last_t is not None and not 0 <= t - self.last_t <= FORGET_SECONDS:
-            self.last = None
-        best = None
-        for flipped, n in ((False, normal), (True, normal * FLIP)):
-            side = max(sides, key=lambda q: float(n @ q), default=None)
-            off = None if side is None else math.degrees(math.acos(max(-1.0, min(1.0, float(n @ side)))))
-            angle = _about(axis, hinge, _unit(n + side) if off is not None and off < 60 else n)
-            if angle is None:
-                continue
-            cost = 3 * max(0.0, abs(angle) - REACH_DEG) + (off or 0.0)
-            if self.last is not None:
-                cost += KEEP * abs(_wrap(angle - self.last))
-            if best is None or cost < best[0]:
-                best = cost, angle, flipped, off
-        if best is None:
+        # How far to believe "palm" against "back": little when seen edge-on.
+        sure = 0.5 + 0.4 * min(1.0, abs(order[2]) / 0.4)
+        likely = np.full(len(GRID), 0.1)
+        share = 1.0 if plane is None else 0.25
+        seen = [(n, share / 2) for n in (normal, normal * FLIP)]
+        if plane is not None:
+            seen.append((plane if order[2] < 0 else -plane, 1 - share))
+        used = False
+        for n, weight in seen:
+            angle = _about(fore, self.hinge, n)
+            if angle is not None:
+                likely += weight * (sure * _bump(angle, 18.0) + (1 - sure) * _bump(angle + 180, 18.0))
+                used = True
+        if not used:
             return None, "palm_edge_on", {}
-        _, angle, flipped, off = best
-        info = dict(flipped=flipped, depth_off_deg=None if off is None else round(off, 1))
-        if off is not None and off > 75:
-            return None, "depth_disagrees", info
-        if abs(angle) > REACH_DEG + 30:
-            return None, "beyond_reach", info
-        self.last, self.last_t = angle, t
-        return angle, "elbow_plane", info
+        dt = None if self.last_t is None else t - self.last_t
+        if self.belief is None or not 0 < dt <= FORGET_SECONDS:
+            prior = np.ones(len(GRID))
+        else:
+            spread = _bump(-180.0, max(6.0, 150.0 * dt))
+            prior = np.real(np.fft.ifft(np.fft.fft(self.belief) * np.fft.fft(spread / spread.sum())))
+            prior = np.maximum(prior, 0) + 0.002 / len(GRID)
+        belief = prior * likely * self.reach
+        self.belief, self.last_t = belief / belief.sum(), t
+        peak = float(GRID[int(np.argmax(self.belief))])
+        near = np.abs(_wrap(GRID - peak)) <= 35
+        mass = float(self.belief[near].sum())
+        angle = peak + float((self.belief[near] * _wrap(GRID[near] - peak)).sum()) / mass
+        info = dict(confidence=round(mass, 2), palm_sure=round(sure, 2))
+        if mass < 0.7:
+            return None, "unsure", info
+        return _wrap(angle - MIDDLE_DEG) + MIDDLE_DEG, "elbow_plane", info

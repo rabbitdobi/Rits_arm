@@ -498,7 +498,7 @@ def run_mirror(bus, limits, args, stack):
               + ("" if args.no_wrist else f"The wrist is held at {wrist_fixed}. " if wrist_fixed is not None
                  else "The wrist turns with your forearm rotation"
                  + (" (palm to camera = one stop, sideways = middle). " if args.camera_wrist else
-                    ": thumb towards the bend of the elbow = middle. Bend the elbow once to start it. "))
+                    " relative to the elbow. Bend the elbow once to start it. "))
               + "If the hand is not tracked, step a little closer.")
     bus.capture(motor_limits, tolerance=25)  # torque off and the arm roughly still
     bus.fast_positions()
@@ -629,7 +629,9 @@ def run_mirror(bus, limits, args, stack):
             print("Hand wrist stays OFF: no calibration/hand_wrist.json yet. Measure the stops with "
                   "./demo.sh wrist-limits; fingers still follow.")
         elif wrist_on:
-            print(f"Hand wrist stops {wrist_cal}; initial command starts near neutral {wrist_cal['neutral']}.")
+            print(f"Hand wrist stops {wrist_cal}; it goes straight to {wrist_fixed} (kept inside the stops) when the "
+                  "arm is LIVE and stays there. Before that you can turn it there by hand." if wrist_fixed is not None
+                  else f"Hand wrist stops {wrist_cal}; initial command starts near neutral {wrist_cal['neutral']}.")
         hand = HandLink(hand_port, wrist=wrist_on, wrist_sign=args.wrist_sign, timed_slew=args.timed_hand,
                         wrist_gain=args.wrist_gain, wrist_cal=wrist_cal, wrist_fixed=wrist_fixed,
                         log=lambda entry: hand_log.write(json.dumps(entry) + "\n"))

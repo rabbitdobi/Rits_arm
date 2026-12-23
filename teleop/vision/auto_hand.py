@@ -19,7 +19,7 @@ import math
 
 import numpy as np
 
-from palm_angle import palm_plane
+from palm_angle import SERVO_ZERO_DEG, metric_arm, palm_plane
 
 WINDOW_MS = 20000
 MIN_SPAN = 0.3          # feature units (finger reach / palm length); open-fist was ~0.9 on 2026-12-21
@@ -100,12 +100,12 @@ def forearm_twist(hand_world, arm_world, min_visibility=0.5):
     return math.atan2(np.dot(axis, np.cross(ref, normal)), np.dot(ref, normal)), "forearm_twist"
 
 
-def apply(auto, unified, targets, hand_world, arm_world, t, palm=None, pixels=None, depth=None):
+def apply(auto, unified, targets, hand_world, arm_world, t, palm=None, pixels=None, depth=None, arm=None):
     """Update finger calibration and replace the wrist estimate in `targets` in place.
 
     palm: a PalmAngle, or None for the camera-based angle. pixels: the 21 hand points in the depth
-    image; depth: (raw image, metres per unit, (fx, fy, ppx, ppy)). twist_rad is 0 at the robot's
-    palm stop and 180 deg at its back stop, so a neutral forearm is 90 deg.
+    image; depth: (raw image, metres per unit, (fx, fy, ppx, ppy)); arm: the depth-tracked arm
+    points. twist_rad is 0 at the robot's palm stop and 180 deg at its back stop.
     """
     auto.update(unified, targets, t)
     wrist = targets.setdefault("wrist", {})
@@ -115,8 +115,8 @@ def apply(auto, unified, targets, hand_world, arm_world, t, palm=None, pixels=No
     else:
         plane = palm_plane(*depth, pixels) if depth is not None and pixels is not None else None
         points = None if hand_world is None else [(q.x, q.y, q.z) for q in hand_world]
-        degrees, reason, details = palm.update(points, arm_world, t / 1000, plane)
-        angle = None if degrees is None else math.radians(degrees + 90)
+        degrees, reason, details = palm.update(points, arm_world, t / 1000, plane, metric_arm(arm))
+        angle = None if degrees is None else math.radians(degrees - SERVO_ZERO_DEG)
         method = "elbow_plane"
         wrist.update(depth_used=plane is not None, **details)
     wrist.update(valid=angle is not None, reason=reason, twist_rad=angle,

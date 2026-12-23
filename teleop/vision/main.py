@@ -471,7 +471,8 @@ def run(args, live=None):
                                None if landmarks is None else [(p.x * image.shape[1], p.y * image.shape[0])
                                                                for p in landmarks],
                                (cap.raw, cap.scale, tuple(getattr(cap.intrinsics, k) for k in
-                                                          ("fx", "fy", "ppx", "ppy"))) if args.realsense else None)
+                                                          ("fx", "fy", "ppx", "ppy"))) if args.realsense else None,
+                               (frame.get("human_arm") or {}).get("points"))
                 target_log.write(json.dumps(frame["targets"], allow_nan=False, separators=(",", ":")) + "\n")
             laps.lap("targets")
             write_csv_frame(writer, frame)

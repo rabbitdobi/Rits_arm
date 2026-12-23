@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
-from palm_angle import FLIP, PalmAngle, palm_plane
+from palm_angle import PalmAngle, metric_arm, palm_plane
 
 K = (386.0, 386.0, 320.0, 240.0)
 
@@ -43,53 +43,68 @@ def seen(hand):
     return n if n[2] < 0 else -n
 
 
+def metric(arm):
+    return metric_arm({n: dict(valid=True, X_m=p["x"], Y_m=p["y"], Z_m=p["z"] + 1.2) for n, p in arm.items()})
+
+
+def follow(p, turns, t=0.0, bad=lambda i: False, depth=True, swing=lambda i: 0):
+    out = []
+    for i, turn in enumerate(turns):
+        arm, hand = pose(turn, swing(i))
+        shown = hand * (1, 1, -1) if bad(i) else hand        # same picture, depth order reversed
+        out.append(p.update(shown, arm, t + i * .06, seen(hand) if depth else None, metric(arm))[0])
+    return out
+
+
 class PalmAngleTests(unittest.TestCase):
-    def test_angle_is_relative_to_the_elbow(self):
+    def test_angle_is_relative_to_the_elbow_over_the_whole_reach(self):
         for swing in (0, 25, -40):
-            for turn in (-80, -40, 0, 30, 60, 85):
-                arm, hand = pose(turn, swing)
+            for turn in (-50, -20, 0, 30, 60, 100, 130):
                 with self.subTest(swing=swing, turn=turn):
-                    self.assertAlmostEqual(PalmAngle().update(hand, arm, 0, seen(hand))[0], turn, delta=1)
+                    self.assertAlmostEqual(follow(PalmAngle(), [turn] * 15, swing=lambda i: swing)[-1], turn, delta=5)
 
-    def test_depth_picks_the_right_one_of_two_readings(self):
-        for turn in (-60, -35, 35, 60):
-            arm, hand = pose(turn)
-            wrong = hand * (1, 1, -1)                      # same picture, depth order reversed
-            angle, reason, info = PalmAngle().update(wrong, arm, 0, seen(hand))
-            self.assertAlmostEqual(angle, turn, delta=1)
-            self.assertTrue(info["flipped"])
-        self.assertEqual(FLIP.tolist(), [-1, -1, 1])
+    def test_swinging_the_arm_does_not_turn_the_wrist(self):
+        out = follow(PalmAngle(), [40] * 40, swing=lambda i: min(i, 30))
+        self.assertLess(max(out[10:]) - min(out[10:]), 12)
 
-    def test_continuity_picks_without_depth(self):
+    def test_depth_corrects_a_mirrored_hand_model(self):
+        self.assertAlmostEqual(follow(PalmAngle(), [45] * 20, bad=lambda i: True)[-1], 45, delta=8)
+
+    def test_a_wrong_start_is_left_again(self):
+        """On 2026-12-23 14:27 a wrong reading was kept for 8 s although depth contradicted it."""
         p = PalmAngle()
-        for i, turn in enumerate(range(0, 81, 10)):
-            arm, hand = pose(turn)
-            angle = p.update(hand if i < 3 or i % 2 == 0 else hand * (1, 1, -1), arm, i * .06)[0]
-            if turn >= 20:
-                self.assertAlmostEqual(angle, turn, delta=1)
+        follow(p, [-50] * 15)
+        out = follow(p, [130] * 25, t=.9)
+        self.assertAlmostEqual(out[-1], 130, delta=6)
 
-    def test_elbow_plane_is_kept_while_the_arm_is_straight(self):
+    def test_single_bad_frames_do_not_move_it(self):
         p = PalmAngle()
-        arm, hand = pose(0, straight=True)
-        self.assertEqual(p.update(hand, arm, 0)[1], "bend_elbow_once")
-        bent, h = pose(0)
-        self.assertIsNotNone(p.update(h, bent, .1)[0])
-        angle, reason, _ = p.update(hand, arm, .2)
+        follow(p, [30] * 15)
+        for i in range(12):
+            arm, hand = pose(-150 if i % 4 == 0 else 30)     # palm and back confused
+            angle = p.update(hand, arm, .9 + i * .06, seen(hand), metric(arm))[0]
+            if angle is not None:
+                self.assertAlmostEqual(angle, 30, delta=8)
+
+    def test_elbow_plane_is_measured_with_depth_and_kept_for_a_while(self):
+        p = PalmAngle()
+        arm, hand = pose(20)
+        self.assertEqual(p.update(hand, arm, 0, seen(hand), None)[1], "bend_elbow_once")
+        straight, h = pose(20, straight=True)
+        self.assertEqual(p.update(h, straight, .1, seen(h), metric(straight))[1], "bend_elbow_once")
+        follow(p, [20] * 15, t=.2)
+        for i in range(5):                                   # joints hidden: a few frames to be sure again
+            reason = p.update(hand, arm, 2 + i * .06, seen(hand), None)[1]
         self.assertEqual(reason, "elbow_plane")
-        self.assertAlmostEqual(angle, 0, delta=1)
-        self.assertEqual(p.update(hand, arm, 9)[1], "bend_elbow_once")   # too old to trust
+        self.assertEqual(p.update(hand, arm, 9, seen(hand), None)[1], "bend_elbow_once")
 
     def test_missing_input_holds(self):
         arm, hand = pose(0)
         p = PalmAngle()
         self.assertEqual(p.update(None, arm, 0)[1], "hand_unavailable")
         self.assertEqual(p.update(hand, {}, 0)[1], "elbow_not_seen")
-        arm["Right_Elbow"]["visibility"] = .1
-        self.assertEqual(p.update(hand, arm, 0)[1], "elbow_not_seen")
-
-    def test_contradicting_depth_holds(self):
-        arm, hand = pose(0)
-        self.assertEqual(PalmAngle().update(hand, arm, 0, np.array([.999, 0, -.04]))[1], "depth_disagrees")
+        self.assertIsNone(metric_arm(None))
+        self.assertIsNone(metric_arm({"Right_Shoulder": dict(valid=False)}))
 
 
 class ApplyTests(unittest.TestCase):
@@ -99,12 +114,15 @@ class ApplyTests(unittest.TestCase):
         arm, hand = pose(40)
         world = [SimpleNamespace(x=p[0], y=p[1], z=p[2]) for p in hand]
         blank = np.zeros((480, 640), np.uint16)
+        points = {n: dict(valid=True, X_m=p["x"], Y_m=p["y"], Z_m=p["z"] + 1.2) for n, p in arm.items()}
         for depth in (None, (blank, .001, K)):
+            palm = PalmAngle()
+            follow(palm, [40] * 15)
             targets = dict(fingers=dict(valid=False), wrist={})
             apply(AutoFingerRange(), SimpleNamespace(calibration={}), targets, world, arm, 1000,
-                  PalmAngle(), [(320.0, 240.0)] * 21, depth)
+                  palm, [(320.0, 240.0)] * 21, depth, points)
             self.assertTrue(targets["wrist"]["valid"])
-            self.assertAlmostEqual(math.degrees(targets["wrist"]["twist_rad"]), 130, delta=1)
+            self.assertAlmostEqual(math.degrees(targets["wrist"]["twist_rad"]), 90, delta=8)
             self.assertFalse(targets["wrist"]["depth_used"])
             self.assertEqual(len(targets["hand_px"]), 21)
         apply(AutoFingerRange(), SimpleNamespace(calibration={}), targets, None, arm, 1100, PalmAngle(), None, None)

@@ -73,6 +73,8 @@ class HandLink:
         self.steady = steady
         # A fixed wrist ignores the palm: driven to this value, inside the stops, and held.
         self.wrist_fixed = None if wrist_fixed is None else _clamp(wrist_fixed, self.wrist_lo, self.wrist_hi)
+        if self.wrist_fixed is not None:
+            self.wrist_value = self.wrist_fixed   # power it where it stays, without a trip to the middle
         self.wrist_seen = None     # last believed wrist target
         self.jump_since = self.jump_to = None
         self.gripping = False

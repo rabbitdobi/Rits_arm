@@ -145,7 +145,7 @@ class HandLinkTest(unittest.TestCase):
         link = HandLink(port, wrist_cal=CAL, wrist_fixed=5)
         self.run_frames(link, [frame(i, None, twist_deg=170, reason="hand_unavailable") for i in range(1, 40)])
         self.assertEqual(link.wrist_value, 20)                     # clamped to the stop, without a hand
-        self.assertLess(len(port.written), 20)                     # then silent
+        self.assertEqual(port.written, ["180,180,180,180,180,20\n"])  # straight there, then silent
         self.assertIn("not seen", link.status)
         self.assertEqual(set(self.track(link, [0, 90, 180] * 5, start=[100])), {20})
         port = FakePort()
