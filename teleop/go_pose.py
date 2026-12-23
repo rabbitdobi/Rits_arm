@@ -9,7 +9,7 @@ from itertools import permutations
 from pathlib import Path
 
 import arm_side
-from arm_model import ArmModel
+from arm_model import NOT_MEASURED, ArmModel
 from arm_mirror import LIFT_STRAIN_MA, LIFT_STRAIN_S, SHOULDER_BOARD_COUNTS, STALL_LIGHT_COUNTS
 from cable_limits import REQUIRED
 from lock_pose import typed
@@ -198,6 +198,8 @@ def go(bus, limits, target, cable=None, key=typed, ask=input, clock=time.monoton
     if getattr(bus, "over", False) and not set(REQUIRED) <= set(cable or {}):
         raise DemoError("The base range is not measured for this side yet: calibrate first")
     model = ArmModel.load() if getattr(bus, "over", False) else None
+    if model and not model.measured:
+        raise DemoError(f"Not started: {NOT_MEASURED}")
     if model:
         route(now, target, model)
     refuse(target, limits, now, cable)

@@ -1,0 +1,102 @@
+{
+ "version": 2,
+ "measured": "2026-12-23T17:07:00",
+ "note": "Arm over the top, base remounted 2026-12-23. Seven touches; the last was predicted from the others to 3 mm. One more (17:01: 1879 2342 4047, tips) was left out: 25 mm off, fingers bent.",
+ "values": {
+  "upper": 0.14239,
+  "fore": 0.14158,
+  "hand": 0.2624,
+  "shoulder": 0.10956,
+  "elbow_radius": 0.03,
+  "wrist_radius": 0.05056,
+  "level": -6.29332,
+  "straight": -5.08953,
+  "wrist": 9.84842
+ },
+ "ruler": {
+  "upper": 0.142,
+  "hand": 0.263
+ },
+ "touches": [
+  {
+   "part": "wrist",
+   "at": "16:52",
+   "pose": {
+    "1": 1207,
+    "2": 866,
+    "3": 899,
+    "4": 2998
+   }
+  },
+  {
+   "part": "wrist",
+   "at": "16:50",
+   "pose": {
+    "1": 1248,
+    "2": 1359,
+    "3": 1958,
+    "4": 2990
+   }
+  },
+  {
+   "part": "tips",
+   "at": "16:57",
+   "pose": {
+    "1": 896,
+    "2": 1993,
+    "3": 1919,
+    "4": 5144
+   }
+  },
+  {
+   "part": "tips",
+   "at": "16:58",
+   "pose": {
+    "1": 879,
+    "2": 2039,
+    "3": 2646,
+    "4": 3790
+   }
+  },
+  {
+   "part": "tips",
+   "at": "16:53",
+   "pose": {
+    "1": 1015,
+    "2": 1552,
+    "3": 1250,
+    "4": 5354
+   }
+  },
+  {
+   "part": "tips",
+   "at": "17:06",
+   "pose": {
+    "1": 956,
+    "2": 1758,
+    "3": 2033,
+    "4": 4224
+   }
+  },
+  {
+   "part": "tips",
+   "at": "17:07",
+   "pose": {
+    "1": 1022,
+    "2": 1662,
+    "3": 2074,
+    "4": 3968
+   }
+  }
+ ],
+ "palm_touch": {
+  "at": "17:12",
+  "pose": {
+   "1": 1203,
+   "2": 1002,
+   "3": 1005,
+   "4": 4192
+  },
+  "note": "palm edge on the table, not used in the fit"
+ }
+}

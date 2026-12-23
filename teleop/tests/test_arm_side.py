@@ -1,4 +1,5 @@
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import arm_model
 import arm_side
 import cable_limits
 import calibrate
@@ -17,7 +19,6 @@ import xm430_arm_demo as x
 from test_arm_mirror import Rig, world
 from test_lock_pose import LIMITS, Bus
 
-Bus_ = Bus
 # Bench 2026-12-23 15:48, arm held over the top: raw motor counts.
 RAW = {1: 1950, 2: 2794, 3: 1515, 4: 3207}
 
@@ -84,7 +85,7 @@ class SideTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.dir = Path(folder.name)
         for module, name in ((arm_side, "arm_side"), (cable_limits, "cable_limits"), (go_pose, "start_pose"),
-                             (lock_pose, "locked_pose")):
+                             (lock_pose, "locked_pose"), (arm_model, "arm_model")):
             p = patch.object(module, "PATH", self.dir / f"{name}.json")
             p.start()
             self.addCleanup(p.stop)
@@ -132,42 +133,54 @@ class SideTests(unittest.TestCase):
             calibrate.run(bus, LIMITS, ask, lambda _: next(keys))
         return bus, out.getvalue()
 
+    def measured(self):
+        arm_model.save(json.loads(arm_model.BENCH.read_text())["values"], [], {})
+
+    def set_pose(self, **pose):
+        bus = Bus(**{**dict(j2=1950, j3=2500, j4=3500), **pose})
+        bus.over = True
+        keys, out = iter(["", "", "", "", "s", "q"]), io.StringIO()
+        with redirect_stdout(out):
+            lock_pose.run(bus, LIMITS, key=lambda _: next(keys), menu=False)
+        return out.getvalue()
+
     def test_guided_calibration(self):
-        bus, text = self.calibrate(["", "", "", "", "2", "s", "q"], shoulders=(2700, 1950))
+        self.measured()
+        bus, text = self.calibrate([], shoulders=(2700, 1950))
         self.assertIn("other side", text)            # first try leaned the wrong way
         self.assertTrue(bus.over)
         self.assertEqual(arm_side.current(), "over")
         self.assertEqual(cable_limits.load(), {1: (1557, 2323)})
-        self.assertEqual(go_pose.load(), {1: 1950, 2: 1950, 3: 2300, 4: 3600})
+        self.assertFalse(arm_model.ArmModel.load().measured)        # the base sits anew
+        self.assertIn("measure the arm model", text)
+        self.assertIn("NOT saved", self.set_pose())                 # no start pose on guessed lengths
+        self.measured()
+        self.assertIn("NOT saved", self.set_pose(j2=1573, j3=1547, j4=3941))    # palm 41 cm out
+        self.assertIn("Saved as the start pose", self.set_pose())
+        self.assertEqual(go_pose.load(), {1: 1950, 2: 1950, 3: 2500, 4: 3500})
         self.assertFalse((self.dir / "start_pose.json").exists())
-        self.assertIn("test one joint", text)
-        arm_side.store("under")                      # going back finds the old values
-        self.assertEqual((cable_limits.load(), go_pose.load()), ({}, go_pose.DEFAULT))
 
     def test_old_limits_and_start_pose_are_void(self):
         for name in ("cable_limits", "cable_limits-over"):
             cable_limits.PATH.with_name(f"{name}.json").write_text(
                 '{"version": 1, "limits": {"1": [1521, 2384], "3": [1500, 4095]}}')
         lock_pose.save({1: 1900, 2: 1200, 3: 1600, 4: 3000}, self.dir / "start_pose-over.json")
-        _, text = self.calibrate(["", "", "", "", "q"])
+        _, text = self.calibrate([])
         self.assertEqual(cable_limits.load(), {1: (1557, 2323)})       # not the old elbow limit either
         self.assertIn("void", text)
-        self.assertIn("NO START POSE SAVED", text)
         with self.assertRaises(x.DemoError):
             go_pose.load()
-        self.calibrate(["", "", "", "", "q"], side="2", shoulders=(1150,))   # changing back: measured anew
+        _, text = self.calibrate(["", "", "", "", "q"], side="2", shoulders=(1150,))    # changing back
         self.assertEqual((arm_side.current(), cable_limits.load()), ("under", {1: (1557, 2323)}))
-
-    def test_start_pose_outside_the_model_is_not_saved(self):
-        with patch.object(sys.modules[__name__], "Bus", lambda **k: Bus_(j3=1547, j4=3941)):
-            _, text = self.calibrate(["", "", "", "", "s", "q"], shoulders=(1573,))
-        self.assertIn("NOT saved", text)             # the start of 16:14: palm 31 cm out
-        self.assertIn("reach", text)
         self.assertIn("NO START POSE SAVED", text)
 
-    def test_leaving_without_saving_is_told(self):
-        _, text = self.calibrate(["", "", "", "", "q"])
-        self.assertIn("NO START POSE SAVED", text)
+    def test_nothing_moves_on_guessed_lengths(self):
+        arm_side.store("over")
+        bus = Bus(j2=1950, j3=2300, j4=3600)
+        bus.over = True
+        with self.assertRaisesRegex(x.DemoError, "not measured"):
+            go_pose.go(bus, LIMITS, {1: 1950, 2: 1950, 3: 2300, 4: 3600}, {1: (1557, 2323)})
+        self.assertEqual(sum(bus.torque.values()), 0)
 
     def test_broken_off_calibration_changes_nothing(self):
         bus = Bus()

@@ -10,54 +10,73 @@ table. The base angle does not matter: the table is the same all round.
 """
 import json
 import math
+from datetime import datetime
 from pathlib import Path
 
+BENCH = Path(__file__).resolve().parent / "lab_arm_model.json"     # the lab arm, measured 2026-12-23
 PATH = Path(__file__).resolve().parent / "calibration" / "arm_model.json"
 TURN = 2 * math.pi / 4096
+# First guesses, up to 10 cm wrong; only to have numbers before fit_model.py has measured the arm.
 UPPER, FORE = 0.130, 0.124           # joint to joint
 PALM, HAND = 0.10, 0.16              # wrist joint to the middle of the palm, to the fingertips
 SHOULDER_HEIGHT = 0.12               # shoulder axis above the table
 LEVEL, STRAIGHT = 1024, 1024         # ID 002 with a level upper arm, ID 003 with a straight elbow
 WRIST_STRAIGHT = 3941                # ID 004 with the hand in line with the forearm
 ARM_RADIUS, WRIST_RADIUS = 0.03, 0.04
+# With the hand level its palm touches first, not the fingertips. Thickness around the line from
+# wrist to fingertips, at parts of its length, from the palm touch of 2026-12-23 17:12 (fingertips
+# then 2.4 cm up); touches with a slanted hand rule out more than 5.3 cm at 60%.
+PALM_THICK = ((0.5, 0.053), (0.6, 0.048), (0.7, 0.036))
 CLEAR = 0.02                         # everything stays this far above the table
-REACH = 0.26                         # palm from the base axis; at 0.31 the shoulder could not lift (16:16)
+REACH = 0.33                         # palm from the base axis: about 3/4 of the load at 0.41, where the
+                                     # shoulder could not lift (2026-12-23 16:16)
 BASE_RADIUS, BASE_TOP = 0.09, 0.17   # the arm's own base and shoulder motor, with room for the hand
 JOINTS = {2: (1000, 2200), 3: (1100, 2850), 4: (2000, 4050)}   # mechanical and cable sense, wide on purpose
 
 
+# A start pose in the middle of the allowed space: palm 29 cm out, 14 cm high, hand level.
+GOOD_START = {2: 1950, 3: 2500, 4: 3500}
+
+
 class ArmModel:
-    def __init__(self, table=0.0):
-        self.clear = CLEAR
-        self.table = table           # correction: how much lower the hand really is than computed
+    """The constants above are guesses until fit_model.py has measured this arm; see `measured`."""
+
+    def __init__(self, upper=UPPER, fore=FORE, hand=HAND, shoulder=SHOULDER_HEIGHT, elbow_radius=ARM_RADIUS,
+                 wrist_radius=WRIST_RADIUS, level=0.0, straight=0.0, wrist=0.0, measured=False):
+        self.clear, self.measured = CLEAR, measured
+        self.upper, self.fore, self.hand, self.shoulder = upper, fore, hand, shoulder
+        self.palm = hand * PALM / HAND
+        self.elbow_radius, self.wrist_radius = elbow_radius, wrist_radius
+        self.zero = tuple(math.radians(v) for v in (level, straight, wrist))    # measured zero angles, degrees
 
     @classmethod
     def load(cls, path=None):
+        path = path or PATH
         try:
-            value = float(json.loads((path or PATH).read_text(encoding="utf-8"))["table"])
+            values = {k: float(v) for k, v in json.loads(path.read_text(encoding="utf-8"))["values"].items()}
+            return cls(**values, measured=True)
         except FileNotFoundError:
             return cls()
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise RuntimeError(f"{path or PATH} is not valid ({exc}); delete it") from exc
-        if not abs(value) <= 0.05:
-            raise RuntimeError(f"{path or PATH}: a correction of {value} m cannot be right; delete it")
-        return cls(value)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise RuntimeError(f"{path} is not valid ({exc}); measure the model again (m in the menu)") from exc
 
     def points(self, pose):
         """{part: (x, z)} of elbow, wrist, palm and fingertips."""
-        a = (pose[2] - LEVEL) * TURN
-        b = a - (pose[3] - STRAIGHT) * TURN
-        c = b + (WRIST_STRAIGHT - pose[4]) * TURN
-        ex, ez = UPPER * math.cos(a), SHOULDER_HEIGHT - self.table + UPPER * math.sin(a)
-        wx, wz = ex + FORE * math.cos(b), ez + FORE * math.sin(b)
+        a = (pose[2] - LEVEL) * TURN + self.zero[0]
+        b = a - (pose[3] - STRAIGHT) * TURN - self.zero[1]
+        c = b + (WRIST_STRAIGHT - pose[4]) * TURN + self.zero[2]
+        ex, ez = self.upper * math.cos(a), self.shoulder + self.upper * math.sin(a)
+        wx, wz = ex + self.fore * math.cos(b), ez + self.fore * math.sin(b)
         return dict(elbow=(ex, ez), wrist=(wx, wz),
-                    palm=(wx + PALM * math.cos(c), wz + PALM * math.sin(c)),
-                    tips=(wx + HAND * math.cos(c), wz + HAND * math.sin(c)))
+                    palm=(wx + self.palm * math.cos(c), wz + self.palm * math.sin(c)),
+                    tips=(wx + self.hand * math.cos(c), wz + self.hand * math.sin(c)))
 
     def height(self, pose):
         """Lowest point of the arm above the table. The fingertips count without thickness."""
         p = self.points(pose)
-        return min(p["elbow"][1] - ARM_RADIUS, p["wrist"][1] - WRIST_RADIUS, p["tips"][1])
+        wrist, tips = p["wrist"][1], p["tips"][1]
+        return min(p["elbow"][1] - self.elbow_radius, wrist - self.wrist_radius, tips,
+                   *(wrist + k * (tips - wrist) - thick for k, thick in PALM_THICK))
 
     def margins(self, pose):
         """{limit: distance to it}, metres (joints: scaled to metres at the arm's length); negative = beyond."""
@@ -113,13 +132,15 @@ class ArmModel:
         return text + (f"  OUTSIDE: {', '.join(out)}" if out else "")
 
 
-def touch(pose, path=None):
-    """The hand touches the table in this pose: correct the table height. Returns the correction."""
-    lowest = ArmModel(0.0).height(pose)
-    if abs(lowest) > 0.05:
-        raise ValueError(f"the model puts the hand {lowest * 100:.0f} cm above the table, too far off for a correction: "
-                         "is it really touching, with the fingertips?")
+NOT_MEASURED = ("the arm model is not measured yet, its lengths are guesses: m in the menu (./demo.sh measure-model) "
+                "before the arm may move by itself")
+
+
+def save(values, touches, ruler, path=None):
     path = path or PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(version=1, table=round(lowest, 4))) + "\n", encoding="utf-8")
-    return lowest
+    path.write_text(json.dumps(dict(
+        version=2, measured=datetime.now().isoformat(timespec="seconds"),
+        values={k: round(v, 5) for k, v in values.items()}, ruler=ruler,
+        touches=[dict(part=part, pose={str(m): v for m, v in pose.items()}) for part, pose in touches]), indent=1)
+        + "\n", encoding="utf-8")

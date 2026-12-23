@@ -1,4 +1,5 @@
 """Guided calibration after mounting the arm: leaning side, base range, start pose."""
+import arm_model
 import arm_side
 import cable_limits
 import go_pose
@@ -45,6 +46,12 @@ def run(bus, limits, ask=input, key=lock_pose.typed):
             print(f"  Old {old.name} is void (kept as {old.name}.old)")
     fresh.replace(path)
     arm_side.store(side)
+    if side == "over":
+        # The base sits anew: height and maybe more have changed.
+        if arm_model.PATH.exists():
+            arm_model.PATH.replace(arm_model.PATH.with_name(arm_model.PATH.name + ".old"))
+        print("\n3/3  Next measure the arm model: m in the menu (./demo.sh measure-model), then set the start pose with 4")
+        return 0
     print("\n3/3  Start pose. Set the arm as it should start; when all joints are locked, s Enter saves it.")
     # No short cut to mirroring from here: the directions have to be tested first.
     result = lock_pose.run(bus, limits, key=key, menu=False)

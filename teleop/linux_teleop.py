@@ -217,6 +217,8 @@ def arguments():
     lock.add_argument("--order", default="1,2,3,4", help="All four IDs in the order to lock them")
     guided = commands.add_parser("calibrate", help="After mounting the arm: leaning side, base range, start pose")
     guided.add_argument("--arm-port", required=True)
+    fit = commands.add_parser("measure-model", help="Measure the arm model: two to four lengths, then touch the table")
+    fit.add_argument("--arm-port", required=True)
     go = commands.add_parser("go-pose", help="The arm moves slowly by itself to the start pose and stays there")
     go.add_argument("--arm-port", required=True)
     for name in ("teach", "release"):
@@ -391,6 +393,10 @@ def main():
 
                 stack.callback(report_hold, bus, args.arm_port)
                 return lock_pose.run(bus, limits, args.order)
+            if args.command == "measure-model":
+                import fit_model
+
+                return fit_model.run(bus, limits)
             if args.command == "calibrate":
                 import calibrate
 
@@ -477,6 +483,8 @@ def run_mirror(bus, limits, args, stack):
     cable = cable_limits.load()
     motor_limits, limits = limits, cable_limits.tighten(limits, cable)
     if bus.over:
+        if not arm_model.ArmModel.load().measured:
+            raise DemoError(f"Not started: {arm_model.NOT_MEASURED}")
         if args.absolute:
             raise DemoError("--absolute does not work with the arm over the top")
         limits[2] = (limits[2][0], min(limits[2][1], arm_side.SHOULDER_TOP))

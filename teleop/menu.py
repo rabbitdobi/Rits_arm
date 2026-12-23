@@ -28,6 +28,7 @@ KEYS = """
   3  mirror, wrist follows       the same, wrist turns with your hand (bottle)
   4  set a pose by hand          lock joint by joint; s saves a new start pose
   c  calibrate                   after mounting: side, base range, start pose
+  m  measure the arm model       use the lab's measurement, or touch the table 8 times
   t  test one joint              THE ARM MOVES BY ITSELF, then one joint follows you
   r  release   b  reboot motors   u  upload logs   w  change the fixed wrist angle
   p  update the program           Enter  check again   q  quit"""
@@ -93,7 +94,9 @@ def show(state, cable):
     print("\n  " + "   ".join(f"{JOINTS[m]} {s['pos']}" for m, s in state.items())
           + f"   {volts:.1f} V" + (" (weak)" if LOW_VOLTS <= volts < WEAK_VOLTS else ""))
     if arm_side.current() == "over" and all(0 <= s["pos"] <= 4095 for s in state.values()):
-        print("  " + arm_model.ArmModel.load().describe({m: s["pos"] for m, s in state.items()}))
+        model = arm_model.ArmModel.load()
+        print("  " + model.describe({m: s["pos"] for m, s in state.items()}) if model.measured else
+              "  !! " + arm_model.NOT_MEASURED)
     found = problems(state, cable)
     for _, text in found:
         print(f"  !! {text}")
@@ -178,14 +181,15 @@ class Menu:
         print(KEYS.format(wrist=self.wrist))
         key = self.ask("> ").strip().lower()
         moves = {"1": ("go-pose",), "2": ("mirror-hand", "--auto-start", "--fix-wrist", str(self.wrist)),
-                 "3": ("mirror-hand", "--auto-start"), "4": ("lock-pose",), "c": ("calibrate",)}
+                 "3": ("mirror-hand", "--auto-start"), "4": ("lock-pose",), "c": ("calibrate",),
+                 "m": ("measure-model",)}
         steps = {"r": "release", "b": "reboot-motors", "u": "upload"}
         if key == "t":
             joint = self.ask("Joint 1 base, 2 shoulder, 3 elbow, 4 wrist pitch: ").strip()
             if joint in ("1", "2", "3", "4") and self.prepare(cable):
                 self.run("mirror", "--auto-start", "--joints", joint)
         elif key in moves:
-            if self.prepare(cable, by_hand=key in "4c"):
+            if self.prepare(cable, by_hand=key in "4cm"):
                 code = self.run(*moves[key])
                 # 2 or 3 was chosen while the arm was held: go on without loosening it.
                 follow = {MIRROR_FIXED: "2", MIRROR_FOLLOW: "3"}.get(code)

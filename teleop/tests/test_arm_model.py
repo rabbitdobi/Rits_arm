@@ -1,11 +1,8 @@
-import io
+import json
 import random
 import sys
-import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arm_model as am
@@ -15,9 +12,9 @@ from arm_mirror import MirrorControl
 from test_arm_mirror import Rig, world
 from xm430_arm_demo import DemoError
 
-M = am.ArmModel()
-START = {1: 1450, 2: 1950, 3: 2300, 4: 3600}
-CUP = {1: 1450, 2: 1480, 3: 2480, 4: 3000}
+M = am.ArmModel(**json.loads(am.BENCH.read_text())["values"], measured=True)     # the lab arm
+START = {1: 1450, **am.GOOD_START}
+CUP = {1: 1450, 2: 1775, 3: 2600, 4: 3300}
 
 
 def ok(pose, slack=0.002):
@@ -26,21 +23,34 @@ def ok(pose, slack=0.002):
 
 class ModelTests(unittest.TestCase):
     def test_known_poses(self):
-        # 16:16 on 2026-12-23: the fingertips lay on the table.
-        self.assertAlmostEqual(M.height({1: 0, 2: 1186, 3: 1547, 4: 3941}), 0, delta=.01)
         self.assertEqual(M.blocked({1: 0, 2: 1573, 3: 1547, 4: 3941}), ["reach"])     # could not lift there
         for pose in (START, CUP):
             self.assertEqual(M.blocked(pose), [])
         p = M.points(CUP)["palm"]
-        self.assertTrue(.18 < p[0] < .24 and .04 < p[1] < .09, p)                      # at a cup on the table
-        up = M.points({2: 2048, 3: 1024, 4: am.WRIST_STRAIGHT})                        # straight up
+        self.assertTrue(.25 < p[0] < .30 and .05 < p[1] < .09, p)                      # at a cup on the table
+        up = am.ArmModel().points({2: 2048, 3: 1024, 4: am.WRIST_STRAIGHT})            # straight up
         self.assertAlmostEqual(up["tips"][1], .12 + .130 + .124 + .16)
         self.assertAlmostEqual(up["tips"][0], 0, places=6)
 
     def test_each_limit_is_found(self):
-        self.assertIn("table", M.blocked({2: 1300, 3: 2300, 4: 3900}))
+        self.assertIn("table", M.blocked({2: 1500, 3: 2300, 4: 3900}))
         self.assertIn("base", M.blocked({2: 1500, 3: 2850, 4: 3800}))
         self.assertIn("joints", M.blocked({2: 2300, 3: 2300, 4: 3600}))
+
+    def test_level_hand_is_stopped_by_its_palm(self):
+        def level(height):                                   # hand horizontal, its line at this height
+            return min(({1: 0, 2: s, 3: e, 4: w} for s in range(1500, 1900, 20) for e in range(2200, 2700, 20)
+                        for w in range(3000, 3900, 20)),
+                       key=lambda p: abs(M.points(p)["wrist"][1] - height) + abs(M.points(p)["tips"][1] - height))
+        p = level(.06)
+        self.assertGreater(M.points(p)["tips"][1], .05)      # the fingertips are well clear ...
+        self.assertLess(M.height(p), .02)                    # ... but the palm is not
+        self.assertIn("table", M.blocked(p))
+        for t in json.loads(am.BENCH.read_text())["touches"]:
+            self.assertGreater(M.height({int(m): v for m, v in t["pose"].items()}), -.004)
+        lying = {1: 1203, 2: 1002, 3: 1005, 4: 4192}         # 17:12: palm on the table, fingertips not
+        self.assertAlmostEqual(M.height(lying), 0, delta=.003)
+        self.assertGreater(M.points(lying)["tips"][1], .02)
 
     def test_limit_never_leaves_the_allowed_space(self):
         rng = random.Random(1)
@@ -58,22 +68,9 @@ class ModelTests(unittest.TestCase):
 
     def test_outside_only_the_way_back_is_open(self):
         far = {1: 0, 2: 1573, 3: 1547, 4: 3941}
-        back = {**far, 3: 1650}
+        back = {**far, 2: 1700}
         self.assertEqual(M.limit(far, back), back)
         self.assertEqual(M.limit(far, {**far, 2: 1450})[2], 1573)
-
-    def test_table_correction_by_touch(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "arm_model.json"
-            self.assertEqual(am.ArmModel.load(path).table, 0)
-            pose = {2: 1240, 3: 1547, 4: 3941}
-            am.touch(pose, path)
-            self.assertAlmostEqual(am.ArmModel.load(path).height(pose), 0, places=3)
-            with self.assertRaises(ValueError):
-                am.touch(START, path)                # 14 cm up is no touch
-            path.write_text("{}")
-            with self.assertRaises(RuntimeError):
-                am.ArmModel.load(path)
 
 
 class MirrorTests(unittest.TestCase):
@@ -105,7 +102,7 @@ class MirrorTests(unittest.TestCase):
 
 class RouteTests(unittest.TestCase):
     def test_from_the_table_to_the_start_pose(self):
-        for lying in ({1: 1450, 2: 1186, 3: 1547, 4: 3941}, {1: 1450, 2: 1250, 3: 1700, 4: 3950}, CUP):
+        for lying in ({1: 1207, 2: 866, 3: 899, 4: 2998}, {1: 1022, 2: 1662, 3: 2074, 4: 3968}, CUP):
             way = go_pose.route(lying, START, M)
             self.assertEqual((sorted(way), way[-1]), ([1, 2, 3, 4], 1))
             pose, lowest = dict(lying), M.height(lying)

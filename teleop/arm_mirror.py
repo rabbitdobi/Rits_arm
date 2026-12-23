@@ -1525,6 +1525,8 @@ class MirrorControl:
                 # Last word: the motor and cable limits, whatever the motor's reading.
                 step = {m: max(self.limits[m][0], min(self.limits[m][1], v)) for m, v in step.items()}
                 step = self._land(self._inside(step), dt)
+                if self.landing:             # a part of an allowed step can leave the limits by a few mm
+                    step = self._inside(step)
                 if step != self.goal:
                     self.bus.send_pose(step)
                     self.goal = sent = step

@@ -66,7 +66,7 @@ class PoseLock:
     def hint(self, m):
         if m in self.cable and m == 1:
             return f"about {sum(self.cable[m]) // 2}"
-        return "as it should start" if getattr(self.bus, "over", False) else HINTS[m]
+        return f"about {arm_model.GOOD_START[m]}" if getattr(self.bus, "over", False) and m > 1 else HINTS[m]
 
     def lock(self, m):
         """Hold motor m where it is now. Returns its position."""
@@ -139,8 +139,6 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monot
     lock = PoseLock(bus, limits, cable_limits.load(), clock)
     over = getattr(bus, "over", False)
     model = arm_model.ArmModel.load() if over else None
-    if over:
-        choices += "\n  z Enter   the fingertips touch the table now: correct the model's height with it"
     lock.goals = {m: goals[m] for m in order} if goals else {}
     if not goals:
         print("\nSet the arm one joint at a time. Support the arm until all four joints are locked.\n"
@@ -187,6 +185,8 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monot
 
             try:
                 go_pose.refuse(lock.goals, limits)
+                if model and not model.measured:
+                    raise DemoError(arm_model.NOT_MEASURED)
                 if model and model.blocked(lock.goals):
                     raise DemoError(f"Outside the arm model: {model.describe(lock.goals)}")
             except DemoError as why:
@@ -204,13 +204,6 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monot
                 print(f"  NOT locked, ID {m:03} {why}")
         elif text in ("2", "3") and menu:
             return MIRROR_FIXED if text == "2" else MIRROR_FOLLOW
-        elif text == "z" and over:
-            try:
-                low = arm_model.touch(pose, arm_side.own(arm_model.PATH, "under"))
-                model = arm_model.ArmModel.load()
-                print(f"Table corrected by {low * 1000:+.0f} mm. Now: {model.describe(pose)}")
-            except ValueError as why:
-                print(f"NOT corrected: {why}")
         elif text == "q":
             return 0
         elif text != "r":
