@@ -5,9 +5,11 @@ it, then the wrist, and the base last, when the arm is clear of the table. Enter
 """
 import json
 import time
+from itertools import permutations
 from pathlib import Path
 
 import arm_side
+from arm_model import ArmModel
 from arm_mirror import LIFT_STRAIN_MA, LIFT_STRAIN_S, SHOULDER_BOARD_COUNTS, STALL_LIGHT_COUNTS
 from cable_limits import REQUIRED
 from lock_pose import typed
@@ -66,6 +68,32 @@ def refuse(target, limits, now=None, cable=None):
                             "turn it back by hand first, then start again")
 
 
+def route(now, target, model):
+    """Joint order (base last) whose whole way is clear by the model; DemoError if there is none.
+
+    The arm may lie on the table at the start: then it must not get lower, only out of it.
+    """
+    broken = model.blocked(target)
+    if broken:
+        raise DemoError(f"Start pose breaks the arm model's limits ({', '.join(broken)}): {model.describe(target)}. "
+                        "Set another one (4 in the menu)")
+    first = order(now, target, over=True)[:3]
+    for way in sorted(permutations((2, 3, 4)), key=lambda w: sum(a != b for a, b in zip(w, first))):
+        pose, lowest = dict(now), min(model.height(now), model.clear)
+        clear = True
+        for m in way:
+            start = pose[m]
+            for k in range(1, 21):
+                pose[m] = start + round((target[m] - start) * k / 20)
+                room = model.margins(pose)
+                clear = clear and model.height(pose) >= lowest - 0.005 and (
+                    room["base"] >= min(0.0, model.margins(now)["base"]) - 0.005)
+        if clear:
+            return list(way) + [1]
+    raise DemoError("No clear way to the start pose from here (the arm would touch the table or its base). "
+                    "Raise it a little by hand, then start again")
+
+
 def order(now, target, over=False):
     up = {m: target[m] > now[m] for m in JOINTS}
     if over:    # the elbow folds down: raise the shoulder before it, lower the shoulder after it
@@ -73,7 +101,7 @@ def order(now, target, over=False):
     return [m for m in (3, 2) if up[m]] + [m for m in (3, 2) if not up[m]] + [4, 1]
 
 
-def move(bus, start, target, key=typed, clock=time.monotonic):
+def move(bus, start, target, key=typed, clock=time.monotonic, way=None):
     """From the locked pose `start` to `target`. Returns the final goals; the motors stay locked.
 
     Anything unexpected stops the arm where it is, still locked, and raises DemoError.
@@ -84,7 +112,7 @@ def move(bus, start, target, key=typed, clock=time.monotonic):
         bus.write(m, PROFILE_ACCELERATION, 5, 4)
     present, strain = dict(start), None
     try:
-        for m in order(start, target, getattr(bus, "over", False)):
+        for m in way or order(start, target):
             print(f"  ID {m:03} {JOINTS[m]}: {goal[m]} -> {target[m]}", flush=True)
             before, stuck, arrived = clock(), None, None
             while True:
@@ -169,6 +197,9 @@ def go(bus, limits, target, cable=None, key=typed, ask=input, clock=time.monoton
     now, held = bus.positions(), locked(bus)
     if getattr(bus, "over", False) and not set(REQUIRED) <= set(cable or {}):
         raise DemoError("The base range is not measured for this side yet: calibrate first")
+    model = ArmModel.load() if getattr(bus, "over", False) else None
+    if model:
+        route(now, target, model)
     refuse(target, limits, now, cable)
     if held:
         bus.torque_may_be_on = True
@@ -188,6 +219,6 @@ def go(bus, limits, target, cable=None, key=typed, ask=input, clock=time.monoton
         bus.send_pose(start)
     else:
         start = bus.enable(pose, limits, tolerance=25)
-    goal = move(bus, start, target, key, clock)
+    goal = move(bus, start, target, key, clock, route(start, target, model) if model else None)
     print("  start pose reached, motors locked")
     return goal

@@ -23,7 +23,7 @@ import numpy as np
 from mirror_view import render_mirror
 
 PLAIN = ("state", "reason", "fault", "view_issue", "not_before", "last_frame", "view_distance",
-         "tired")
+         "tired", "edge")
 COPIED = ("joints", "view_verdicts", "catching_up", "limits", "absolute", "home", "ranges",
           "floor", "ceiling", "goal", "present", "blocked", "lift")
 

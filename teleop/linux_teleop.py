@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import time
 
+import arm_model
 import arm_side
 import cable_limits
 from xm430_arm_demo import (
@@ -674,7 +675,8 @@ def run_mirror(bus, limits, args, stack):
                          base_depth=not args.no_base_depth, base_band_deg=args.base_band_deg,
                          torso_compensation=args.torso_compensation,
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
-                         shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return)
+                         shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
+                         model=arm_model.ArmModel.load() if bus.over else None)
     vision = ["--realsense", "--no-trails", "--arm-tracking", "--right-arm-only"]
     if hand_port is None:
         vision.append("--no-hands")

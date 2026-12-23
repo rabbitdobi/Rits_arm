@@ -17,6 +17,7 @@ import xm430_arm_demo as x
 from test_arm_mirror import Rig, world
 from test_lock_pose import LIMITS, Bus
 
+Bus_ = Bus
 # Bench 2026-12-23 15:48, arm held over the top: raw motor counts.
 RAW = {1: 1950, 2: 2794, 3: 1515, 4: 3207}
 
@@ -111,8 +112,8 @@ class SideTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             arm_side.current()
 
-    def calibrate(self, keys, side="1", shoulders=(1301,)):
-        bus, left = Bus(j3=1515, j4=3207), list(shoulders)
+    def calibrate(self, keys, side="1", shoulders=(1950,)):
+        bus, left = Bus(j3=2300, j4=3600), list(shoulders)
         bus.over, bases = False, iter([2380, 1500, 1950])
         answers = []
 
@@ -132,12 +133,12 @@ class SideTests(unittest.TestCase):
         return bus, out.getvalue()
 
     def test_guided_calibration(self):
-        bus, text = self.calibrate(["", "", "", "", "2", "s", "q"], shoulders=(2700, 1301))
+        bus, text = self.calibrate(["", "", "", "", "2", "s", "q"], shoulders=(2700, 1950))
         self.assertIn("other side", text)            # first try leaned the wrong way
         self.assertTrue(bus.over)
         self.assertEqual(arm_side.current(), "over")
         self.assertEqual(cable_limits.load(), {1: (1557, 2323)})
-        self.assertEqual(go_pose.load(), {1: 1950, 2: 1301, 3: 1515, 4: 3207})
+        self.assertEqual(go_pose.load(), {1: 1950, 2: 1950, 3: 2300, 4: 3600})
         self.assertFalse((self.dir / "start_pose.json").exists())
         self.assertIn("test one joint", text)
         arm_side.store("under")                      # going back finds the old values
@@ -156,6 +157,13 @@ class SideTests(unittest.TestCase):
             go_pose.load()
         self.calibrate(["", "", "", "", "q"], side="2", shoulders=(1150,))   # changing back: measured anew
         self.assertEqual((arm_side.current(), cable_limits.load()), ("under", {1: (1557, 2323)}))
+
+    def test_start_pose_outside_the_model_is_not_saved(self):
+        with patch.object(sys.modules[__name__], "Bus", lambda **k: Bus_(j3=1547, j4=3941)):
+            _, text = self.calibrate(["", "", "", "", "s", "q"], shoulders=(1573,))
+        self.assertIn("NOT saved", text)             # the start of 16:14: palm 31 cm out
+        self.assertIn("reach", text)
+        self.assertIn("NO START POSE SAVED", text)
 
     def test_leaving_without_saving_is_told(self):
         _, text = self.calibrate(["", "", "", "", "q"])

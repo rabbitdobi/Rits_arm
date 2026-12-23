@@ -103,6 +103,10 @@ EFFORT_S = 10.0
 TIRED_MA, RESTED_MA = 750, 600
 TIRED_STRAIN_S = 1.0
 TIRED_STRAIN_MA = 550     # while tired, keep giving way down to a load at which it does recover
+# Coming down (arm over the top). On 2026-12-23 16:16 the hand fell on the table at up to 0.7 m/s and
+# was then pressed on it with 1.7 A. Its goal now comes down at most this fast, slower towards the
+# table: LAND_SPEED where the arm model (arm_model.py) ends its way down.
+FALL_SPEED, LAND_SPEED, SLOW_ABOVE = 0.20, 0.04, 0.13   # m/s, m/s, metres above that end
 # Supply voltage. The XM430 works from 10.0 V and flags an error below 9.5 V. Run 12-22 19:35: a
 # weak battery fell to 8.4 V while the shoulder lifted at 1.6 A, and ID 001 ended the run.
 VOLT_SLOW = 10.5          # below this, slow down in proportion
@@ -591,11 +595,14 @@ class MirrorControl:
                  shoulder_board=SHOULDER_BOARD_COUNTS,
                  adaptive_shoulder=False, soft_return=False, shoulder_floor=None,
                  depth_guard=False, audit_overlap=False, torso_compensation=0.0, recover_elbow=False,
-                 elbow_consensus=False, base_depth=True, base_band_deg=None):
+                 elbow_consensus=False, base_depth=True, base_band_deg=None, model=None):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
         self.bus, self.limits, self.log = bus, limits, log
+        self.model = model              # ArmModel: keeps the arm off the table, its base and too far out
+        self.landing = False            # the last goal was slowed on its way down
+        self.edge = []                  # limits of the model that cut the last goal short
         self.joints = [m for m in MOTORS if m in set(joints)]
         self.used = [NAMES[m - 1] for m in self.joints]
         # Needed for the first start. The base has no heading while the upper arm hangs
@@ -749,7 +756,7 @@ class MirrorControl:
                      operator_z=None if distance is None else round(distance, 3), verdict=verdicts,
                      filtered={n: (None if f.value is None else round(f.value, 2)) for n, f in self.filters.items()},
                      goal=self.goal, target=target, sent=sent, present=self.present,
-                     blocked=self.blocked or None, lift=self.lift, tired=self.tired or None,
+                     blocked=self.blocked or None, lift=self.lift, tired=self.tired or None, landing=self.landing or None, edge=self.edge or None,
                      effort_ma=None if self.effort is None else round(math.sqrt(self.effort[1])),
                      supply_v=self.volts, supply_hold=self.volt_hold is not None, tracking=self.tracking,
                      telemetry=self.telemetry, fault=self.fault, stall_check_t=self.stall_check_t,
@@ -1037,6 +1044,40 @@ class MirrorControl:
                     if attempt == 2:
                         raise
                     self.bus.send_pose(pose)
+
+    def _inside(self, step):
+        """Keep the goal within the arm model's limits. The hand slides along them."""
+        self.edge = []
+        if self.model is None:
+            return step
+        inside = self.model.limit(self.goal, step)
+        if inside != step:
+            self.edge = self.model.blocked(step)
+        return inside
+
+    def _land(self, step, dt):
+        """Shorten a step that brings the hand down too fast. The base turns freely."""
+        self.landing = False
+        if self.model is None:
+            return step
+        height = self.model.height
+        # From where the arm is, if that is lower than its goal: a sagging arm counts as low.
+        before, after = min(height(self.goal), height(self.present)), height(step)
+        room = max(0.0, before - self.model.clear)
+        allowed = min((LAND_SPEED + min(1.0, room / SLOW_ABOVE) * (FALL_SPEED - LAND_SPEED)) * dt, room)
+        start = height(self.goal)
+        if after >= start or after >= before - allowed:
+            return step
+        self.landing = True
+        low, high = 0.0, 1.0             # the largest part of the step that is still allowed
+        part = lambda k: {m: v if m == 1 else self.goal[m] + int((v - self.goal[m]) * k) for m, v in step.items()}
+        for _ in range(8):
+            middle = (low + high) / 2
+            if height(part(middle)) >= min(start, before - allowed):
+                low = middle
+            else:
+                high = middle
+        return part(low)
 
     def _cap_lift(self, here, lead, now):
         """Keep the shoulder's goal at most `lead` counts above where it is."""
@@ -1483,6 +1524,7 @@ class MirrorControl:
                 step = {m: max(self.floor[m], min(self.ceiling[m], v)) for m, v in step.items()}
                 # Last word: the motor and cable limits, whatever the motor's reading.
                 step = {m: max(self.limits[m][0], min(self.limits[m][1], v)) for m, v in step.items()}
+                step = self._land(self._inside(step), dt)
                 if step != self.goal:
                     self.bus.send_pose(step)
                     self.goal = sent = step
@@ -1513,6 +1555,7 @@ class MirrorControl:
             hold = (" (matching your pose)" if self.resync and self.reason == "engaged"
                     else " (catching up)" if self.resync else ("" if tracked else " (holding)"))
             blocked = "".join(f" ID{m:03} blocked" for m in sorted(self.blocked))
+            blocked += f" LIMIT {','.join(self.edge)}" if self.edge else ""
             blocked += " ID002 tired" if self.tired else " ID002 heavy" if self.lift else ""
             if self.recover_elbow and self.recovered is not None:
                 src = f"elbow estimate {self.recovered:.0f}"

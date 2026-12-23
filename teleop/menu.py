@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import arm_model
 import arm_side
 import cable_limits
 import go_pose
@@ -91,6 +92,8 @@ def show(state, cable):
     volts = min(s["volts"] for s in state.values())
     print("\n  " + "   ".join(f"{JOINTS[m]} {s['pos']}" for m, s in state.items())
           + f"   {volts:.1f} V" + (" (weak)" if LOW_VOLTS <= volts < WEAK_VOLTS else ""))
+    if arm_side.current() == "over" and all(0 <= s["pos"] <= 4095 for s in state.values()):
+        print("  " + arm_model.ArmModel.load().describe({m: s["pos"] for m, s in state.items()}))
     found = problems(state, cable)
     for _, text in found:
         print(f"  !! {text}")

@@ -13,6 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import arm_model
 import arm_side
 import cable_limits
 from arm_mirror import (EFFORT_S, SHOULDER_BOARD_COUNTS, STALL_LIGHT_COUNTS, TIRED_MA, TIRED_STRAIN_MA)
@@ -136,6 +137,10 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monot
     if goals is None and any(bus.read(m, TORQUE_ENABLE) for m in JOINTS):
         raise DemoError("Some motors are still locked. Support the arm, run ./demo.sh release, then start again")
     lock = PoseLock(bus, limits, cable_limits.load(), clock)
+    over = getattr(bus, "over", False)
+    model = arm_model.ArmModel.load() if over else None
+    if over:
+        choices += "\n  z Enter   the fingertips touch the table now: correct the model's height with it"
     lock.goals = {m: goals[m] for m in order} if goals else {}
     if not goals:
         print("\nSet the arm one joint at a time. Support the arm until all four joints are locked.\n"
@@ -150,7 +155,9 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monot
             m, shown = waiting[0], False
             note = lock.problem(m, pose[m]) and "past the 0/4095 mark" or lock.advice(m, pose[m])
             line = (f"ID {m:03} {JOINTS[m]:<11} now {pose[m]:>5}   aim: {lock.hint(m)}"
-                    + (f"   ({note})" if note else "") + "   Enter = lock")
+                    + (f"   ({note})" if note else "") + "   Enter = lock" + (
+                        f"   | palm {model.points(pose)['palm'][0] * 100:.0f} cm out, "
+                        f"{model.points(pose)['palm'][1] * 100:.0f} high" if model else ""))
         else:
             if not shown:
                 shown = True
@@ -159,6 +166,8 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monot
                 for j in JOINTS:
                     note = lock.advice(j, pose[j])
                     print(f"  ID {j:03} {JOINTS[j]:<11} {pose[j]:>5}" + (f"   {note}" if note else ""))
+                if model:
+                    print("  " + model.describe(pose))
                 print("============================================\n"
                       "The arm holds itself. If you support it, let go slowly.\n" + choices)
             load = abs((data.get(2) or {}).get("current_ma") or 0.0)
@@ -178,6 +187,8 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monot
 
             try:
                 go_pose.refuse(lock.goals, limits)
+                if model and model.blocked(lock.goals):
+                    raise DemoError(f"Outside the arm model: {model.describe(lock.goals)}")
             except DemoError as why:
                 print(f"NOT saved. {why}")
                 continue
@@ -193,6 +204,13 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monot
                 print(f"  NOT locked, ID {m:03} {why}")
         elif text in ("2", "3") and menu:
             return MIRROR_FIXED if text == "2" else MIRROR_FOLLOW
+        elif text == "z" and over:
+            try:
+                low = arm_model.touch(pose, arm_side.own(arm_model.PATH, "under"))
+                model = arm_model.ArmModel.load()
+                print(f"Table corrected by {low * 1000:+.0f} mm. Now: {model.describe(pose)}")
+            except ValueError as why:
+                print(f"NOT corrected: {why}")
         elif text == "q":
             return 0
         elif text != "r":
