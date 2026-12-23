@@ -162,6 +162,12 @@ PY
         shift
         python linux_teleop.py cable-limits --arm-port "$ARM" "$@"
         ;;
+    lock-pose)
+        # Turn one joint by hand, Enter locks it, then the next: the arm then holds itself.
+        need_port "$ARM"
+        shift
+        python linux_teleop.py lock-pose --arm-port "$ARM" "$@"
+        ;;
     zero)
         need_port "$ARM"
         python linux_teleop.py zero --arm-port "$ARM"
@@ -331,6 +337,8 @@ Usage: ./demo.sh <step>
   arm      live arm mapping with the newest calibration
   cable-limits  measure how far the base may turn before a cable pulls (once, torque off;
            again after moving a cable; --joints 1,3 to limit other joints too)
+  lock-pose  set the pose joint by joint: turn one by hand, Enter locks it, then the next;
+           with all four locked the arm holds itself (e.g. for a photo)
   zero     record the robot's straight-arm pose once: mirror then copies actual angles
   mirror   copy your right arm's joint angles to the robot (no teach)
            extra options pass through, e.g. ./demo.sh mirror --joints 1 --signs -1,1,1,1

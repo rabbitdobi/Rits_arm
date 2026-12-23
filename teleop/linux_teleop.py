@@ -210,6 +210,9 @@ def arguments():
     cable.add_argument("--arm-port", required=True)
     cable.add_argument("--joints", default=",".join(map(str, cable_limits.REQUIRED)),
                        help="IDs to measure (default: the base only); the others keep what they had")
+    lock = commands.add_parser("lock-pose", help="Set the pose joint by joint: turn one by hand, Enter locks it")
+    lock.add_argument("--arm-port", required=True)
+    lock.add_argument("--order", default="1,2,3,4", help="All four IDs in the order to lock them")
     for name in ("teach", "release"):
         sub = commands.add_parser(name)
         sub.add_argument("--arm-port", required=True)
@@ -296,6 +299,13 @@ def arguments():
             parser.error("--joints takes IDs, e.g. 1,3")
         if not set(args.joints) <= set(JOINTS):
             parser.error("--joints uses IDs 1-4")
+    if args.command == "lock-pose":
+        try:
+            args.order = tuple(int(v) for v in args.order.split(","))
+        except ValueError:
+            parser.error("--order takes IDs, e.g. 4,3,2,1")
+        if sorted(args.order) != sorted(JOINTS):
+            parser.error("--order needs each of the IDs 1-4 once")
     if args.command == "mirror":
         try:
             args.joints = tuple(int(v) for v in args.joints.split(","))
@@ -365,6 +375,11 @@ def main():
             if args.command == "cable-limits":
                 cable_limits.measure(bus, limits, args.joints)
                 return 0
+            if args.command == "lock-pose":
+                import lock_pose
+
+                stack.callback(report_hold, bus, args.arm_port)
+                return lock_pose.run(bus, limits, args.order)
             if args.command == "zero":
                 return record_zero(bus, limits, args.output)
             if args.command == "release":
