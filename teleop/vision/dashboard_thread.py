@@ -12,6 +12,7 @@ the operator no longer sees what the arm does: `trouble()` says so and the main 
 the arm. A recording error alone only ends the recording.
 """
 
+import copy
 import sys
 import threading
 import time
@@ -35,8 +36,7 @@ def snapshot(live):
         value = getattr(live, n)
         view[n] = None if value is None else type(value)(value)
     view["hand_status"] = getattr(live, "hand_status", None)
-    view["model"] = getattr(live, "model", None)      # never changes during a run
-    view["fingers"] = list(live.fingers) if getattr(live, "fingers", None) is not None else None
+    view["model"] = copy.copy(getattr(live, "model", None))      # with the hand as it is now
     return SimpleNamespace(**view)
 
 

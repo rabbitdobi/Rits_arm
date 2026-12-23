@@ -1,3 +1,4 @@
+import copy
 import json
 import sys
 import unittest
@@ -31,7 +32,7 @@ class RobotViewTests(unittest.TestCase):
         for i, p in enumerate(self.arm["points"].values()):
             p.update(image_x=.2 + i * .12, image_y=.6 - i * .1)
         self.live = dt.snapshot(self.rig.c)
-        self.live.model, self.live.home = MODEL, dict(START)
+        self.live.model, self.live.home = copy.copy(MODEL), dict(START)
         self.live.present, self.live.goal = dict(START), dict(START)
 
     def render(self):
@@ -76,7 +77,7 @@ class RobotViewTests(unittest.TestCase):
         rng = np.random.default_rng(1)
         for _ in range(150):
             self.live.present = {m: int(v) for m, v in zip((1, 2, 3, 4), rng.integers(0, 4096, 4))}
-            self.live.fingers = [int(v) for v in rng.integers(0, 181, 5)]
+            self.live.model.set_hand([int(v) for v in rng.integers(0, 181, 5)], int(rng.integers(0, 181)))
             self.assertNotIn("3D view failed", self.render()[1])
 
     def test_a_fault_in_the_drawing_does_not_stop_the_arm(self):

@@ -3,12 +3,14 @@
 Drawn with numpy and OpenCV in the dashboard's thread; it reads the snapshot only, never the bus.
 World: metres, x forward at the start pose's base angle, y left, z up from the table. The parts'
 lengths and heights are the measured ones; their thickness and the hand's shape are only drawn.
-The hand is always drawn palm down: the model knows nothing about the turn of its wrist servo.
+Fingers and the hand's turn are what the Arduino was last told (hand_shape.py).
 """
 import math
 
 import cv2
 import numpy as np
+
+import hand_shape as shape
 
 from mirror_view import AA, BG, BLUE, GOLD, LINE, MINT, MUTED, PANEL, RED, TEXT, label
 
@@ -58,28 +60,50 @@ def _disc(centre, radius, s, colour, sides=14):
     return np.concatenate(rim), [i, i[::-1] + sides, *np.stack((i, j, j + sides, i + sides), -1)], colour
 
 
-def solids(model, pose, fingers=None):
+def _in_hand(wrist, along, turn, points):
+    """Points (along the hand, toward its palm side, sideways) to the arm's frame."""
+    x, n, s = np.asarray(points, float).T
+    down, side = n * math.cos(turn) + s * math.sin(turn), s * math.cos(turn) - n * math.sin(turn)
+    ca, sa = math.cos(along), math.sin(along)
+    return np.stack((wrist[0] + x * ca + down * sa, side, wrist[1] + x * sa - down * ca), -1)
+
+
+def _hand_box(wrist, along, turn, x, n, s, colour):
+    return _in_hand(wrist, along, turn, [(a, b, c) for a in x for b in n for c in s]), QUADS, colour
+
+
+def _link(wrist, along, turn, start, end, half, colour):
+    """Square bar between two points of the hand."""
+    start, end = np.array(start), np.array(end)
+    way = (end - start) / max(1e-9, np.linalg.norm(end - start))
+    across = np.cross(way, (0, 0, 1.0))
+    across /= np.linalg.norm(across)
+    third = np.cross(way, across)
+    return (_in_hand(wrist, along, turn, [p + half * (i * across + j * third) for p in (start, end)
+                                          for i in (-1, 1) for j in (-1, 1)]), QUADS, colour)
+
+
+def solids(model, pose):
     """Parts of the arm in its own frame, before the base turns it."""
     p = model.points(pose)
     shoulder, elbow, wrist, tips = (0.0, model.shoulder), p["elbow"], p["wrist"], p["tips"]
     a, b, c = (math.atan2(q[1] - o[1], q[0] - o[0]) for o, q in ((shoulder, elbow), (elbow, wrist), (wrist, tips)))
-    hand, palm = model.hand, 0.63 * model.hand
+    hand = model.hand
     out = [_box((0, 0), 0, (-.035, .035), (.012, model.shoulder - .02), (-.03, .03), DARK),
            _box(shoulder, a, (.02, model.upper - .02), (-.012, .012), (-.015, .015), DARK),
            _box(elbow, b, (.02, model.fore - .02), (-.012, .012), (-.015, .015), DARK)]
     out += [_disc(q, r, (-.027, .027), ORANGE) for q, r in ((shoulder, .032), (elbow, .028), (wrist, .028))]
-    out += [_box(wrist, c, (.025, .075), (-.02, .02), (-.024, .024), GREY),
-            _box(wrist, c, (.085, palm), (-.042, .012), (-.04, .04), BLACK)]
-    values = list(fingers) if fingers is not None and len(fingers) >= 5 else [180] * 5
-    half = (hand - palm) / 2
-    for value, s in zip(values[1:5], (.03, .01, -.01, -.03)):
-        bend = -math.radians(80) * (1 - max(0, min(180, value)) / 180)
-        ca, sa = math.cos(c), math.sin(c)
-        root = (wrist[0] + palm * ca, wrist[1] + palm * sa)
-        middle = (root[0] + half * math.cos(c + bend), root[1] + half * math.sin(c + bend))
-        side = (s - .007, s + .007)
-        out += [_box(root, c + bend, (0, half), (-.006, .006), side, BLACK),
-                _box(middle, c + 2 * bend, (0, half), (-.005, .005), side, BLACK)]
+    out += [_box(wrist, c, (.025, .085), (-.02, .02), (-.024, .024), GREY)]
+    # The hand turned about its own length. Drawn as if servo value 0 were palm down: not checked.
+    fingers = model.fingers or (180,) * 5
+    turn = math.radians(model.wrist_turn or 0)
+    out += [_hand_box(wrist, c, turn, (shape.PALM_START * hand, shape.PALM_END * hand), (-.012, .042),
+                      (-.042, .042), BLACK)]
+    for value, s in zip(fingers[1:], shape.SIDES):
+        joints = [(shape.PALM_END * hand, 0.0), *shape.finger(value, hand)]
+        out += [_link(wrist, c, turn, (*a, s), (*b, s), .007, BLACK) for a, b in zip(joints, joints[1:])]
+    a, b = shape.thumb(fingers[0], hand)
+    out.append(_link(wrist, c, turn, a, b, .008, BLACK))
     return out
 
 
@@ -131,7 +155,7 @@ def _draw(img, live):
     angle = (pose[1] - live.home[1]) * TURN
     _table(canvas, model, live, angle, GOLD if room["reach"] <= NEAR else (150, 120, 60))
     parts = [(_turned(p, angle), faces, colour) for p, faces, colour in
-             solids(model, pose, getattr(live, "fingers", None))]
+             solids(model, pose)]
     for points, _, _ in parts:
         cv2.fillConvexPoly(canvas, cv2.convexHull(_px(points * (1, 1, 0))), SHADOW, AA)
     faces = []

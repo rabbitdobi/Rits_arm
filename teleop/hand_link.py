@@ -71,6 +71,7 @@ class HandLink:
         # steady: ignore short wrist jumps; a grip locks the wrist and closes the thumb. Off only
         # to replay runs from before 2026-12-23 14:00 and to test the speed limits alone.
         self.steady = steady
+        self.fits = None           # fits(fingers, wrist): False where the hand would touch the table
         # A fixed wrist ignores the palm: driven to this value, inside the stops, and held.
         self.wrist_fixed = None if wrist_fixed is None else _clamp(wrist_fixed, self.wrist_lo, self.wrist_hi)
         if self.wrist_fixed is not None:
@@ -203,6 +204,7 @@ class HandLink:
             return None
 
         # Fingers and wrist move independently: whichever has no fresh target holds.
+        before = list(self.fingers), self.wrist_value
         if ok:
             self._move_digits(self._grip(digits), now)
         values = list(self.fingers)
@@ -226,9 +228,19 @@ class HandLink:
                 step = self._step(WRIST_STEP, self.last_wrist, now)
                 self.wrist_value = _slew(self.wrist_value, wrist_target, step)
                 self.last_wrist = now
-            values.append(self.wrist_value)
         elif not ok:
             return None
+        low = False
+        if self.fits is not None and not self.fits(self.fingers, self.wrist_value):
+            low, wanted = True, self.wrist_value
+            self.wrist_value = before[1]                       # first try without turning ...
+            if not self.fits(self.fingers, self.wrist_value):
+                self.fingers, self.wrist_value = before[0], wanted           # ... then without the fingers
+                if not self.fits(self.fingers, self.wrist_value):
+                    self.wrist_value = before[1]
+            values = list(self.fingers)
+        if self.wrist:
+            values.append(self.wrist_value)
         packet = (",".join(map(str, values)) + "\n").encode("ascii")
         if self.port.write(packet) != len(packet):
             raise OSError("Arduino serial write incomplete")
@@ -237,7 +249,7 @@ class HandLink:
         if self.log is not None:
             self.log(dict(kind="hand", t=round(now, 3), timestamp_ms=stamp, values=values, fingers_valid=ok,
                           wrist_valid=wrist_target is not None, wrist_reason=wrist.get("reason"),
-                          wrist_hold=hold, gripping=self.gripping))
+                          wrist_hold=hold, gripping=self.gripping, table=low or None))
         finger_text = ",".join(map(str, self.fingers)) if ok else "fingers hold (" + (
             targets.get("message") or fingers.get("reason", "?")) + ")"
         wrist_text = ""
@@ -248,7 +260,7 @@ class HandLink:
                 wrist_text = f" | wrist {self.wrist_value} hold ({wrist.get('reason', '?')})"
             else:
                 wrist_text = f" | wrist {self.wrist_value}" + (f" ({hold})" if hold else "")
-        self.status = "HAND LIVE " + finger_text + wrist_text
+        self.status = ("HAND LOW, raise your arm " if low else "HAND LIVE ") + finger_text + wrist_text
         return packet
 
 
@@ -257,6 +269,13 @@ class MirrorWithHand:
 
     def __init__(self, arm, hand):
         self._arm, self.hand = arm, hand
+        self.model = getattr(arm, "model", None)
+        if self.model is not None:
+            hand.fits = self._fits
+
+    def _fits(self, fingers, wrist):
+        poses = [p for p in (self._arm.goal, self._arm.present) if p]
+        return self.model.hand_fits(poses, fingers, wrist if self.hand.wrist else None)
 
     def __getattr__(self, name):
         return getattr(self._arm, name)
@@ -265,12 +284,10 @@ class MirrorWithHand:
     def hand_status(self):
         return self.hand.status
 
-    @property
-    def fingers(self):
-        return self.hand.fingers      # as last sent: thumb first, 0 fist .. 180 open
-
     def frame(self, frame, key, captured, now):
         self._arm.frame(frame, key, captured, now)
         # LIVE includes a grace period during total loss. Require a fresh arm observation.
         tracking = getattr(self._arm, "tracking", self._arm.state)
         self.hand.update(frame, now, paused=self._arm.state != "LIVE" or tracking not in ("LIVE", "PARTIAL"))
+        if self.model is not None and self.hand.sent:      # before that the wrist servo has no power
+            self.model.set_hand(self.hand.fingers, self.hand.wrist_value if self.hand.wrist else None)

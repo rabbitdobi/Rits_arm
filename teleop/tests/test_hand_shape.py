@@ -1,0 +1,134 @@
+import json
+import math
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import arm_model as am
+from hand_link import HandLink, MirrorWithHand
+
+DATA = json.loads(am.BENCH.read_text())
+OPEN, FIST = [180] * 5, [0] * 5
+START = {1: 1450, **am.GOOD_START}
+
+
+def model(fingers=None, wrist=None):
+    m = am.ArmModel(**DATA["values"], measured=True)
+    m.set_hand(fingers, wrist)
+    return m
+
+
+def lowest_allowed(m):
+    """Lowest height of the hand's line, hand about level, that the limits allow."""
+    best = 1
+    for s in range(1600, 2000, 25):
+        for e in range(2300, 2800, 25):
+            for w in range(3000, 3900, 50):
+                p = {1: 0, 2: s, 3: e, 4: w}
+                q = m.points(p)
+                if abs(q["tips"][1] - q["wrist"][1]) < .03 and not m.blocked(p):
+                    best = min(best, q["palm"][1])
+    return best
+
+
+class Port:
+    in_waiting = 0
+
+    def write(self, data):
+        self.last = data
+        return len(data)
+
+
+class HandShapeTests(unittest.TestCase):
+    def test_open_and_palm_down_is_the_hand_that_was_measured(self):
+        poses = [t["pose"] for t in DATA["touches"]] + [DATA["palm_touch"]["pose"]]
+        for pose in ({int(k): v for k, v in p.items()} for p in poses):
+            for wrist in (None, 0, 180):
+                self.assertAlmostEqual(model(OPEN, wrist).height(pose), model().height(pose), delta=.001)
+
+    def test_bent_fingers_reach_below_the_palm(self):
+        half = [60] * 5
+        self.assertLess(model(half, 0).height(START), model(OPEN, 0).height(START) - .01)
+        self.assertAlmostEqual(model(half, 90).height(START), model(OPEN, 90).height(START), delta=.012)
+
+    def test_cup_can_be_taken_lower_with_the_palm_sideways(self):
+        side, down = lowest_allowed(model([60] * 5, 90)), lowest_allowed(model([60] * 5, 0))
+        self.assertLess(side, .085)
+        self.assertGreater(down, side + .01)
+
+    def test_height_changes_smoothly_with_the_hand(self):
+        for fixed in (0, 90, 135):
+            last = None
+            for v in range(180, -1, -4):
+                z = model([v] * 5, fixed).height(START)
+                self.assertTrue(last is None or abs(z - last) < .008, (fixed, v, z, last))
+                last = z
+        for v in range(0, 180, 4):
+            self.assertLess(abs(model([60] * 5, v).height(START) - model([60] * 5, v + 4).height(START)), .008)
+
+    def test_every_part_of_the_hand_is_covered(self):
+        import hand_shape as hs
+        m = model()
+        for wrist in range(0, 181, 15):
+            for v in (0, 40, 90, 140, 180):
+                reach = max(n for _, n in hs.low_points([v] * 5, wrist, m.hand)) if v < 180 else None
+                turn = math.radians(min(wrist, 180 - wrist))
+                for s in hs.SIDES:
+                    for _, n in hs.finger(v, m.hand):
+                        if reach is not None:
+                            self.assertLessEqual(n * math.cos(turn) + abs(s) * math.sin(turn), reach + 1e-9)
+
+
+class HandGuardTests(unittest.TestCase):
+    def rig(self, pose, wrist):
+        link = HandLink(Port(), wrist=True, wrist_cal=dict(palm=0, back=180, neutral=90), wrist_fixed=wrist)
+        arm = SimpleNamespace(model=model(), goal=dict(pose), present=dict(pose), state="LIVE", tracking="LIVE",
+                              frame=lambda *a: None)
+        return MirrorWithHand(arm, link), link, arm
+
+    def close(self, both, value=0, start=1, n=60):
+        for i in range(start, start + n):
+            both.frame(dict(targets=dict(timestamp_ms=i * 60, fingers=dict(valid=True, targets_0_180=[value] * 5),
+                                         wrist={})), 255, i * .06, i * .06)
+
+    def low(self, wrist):
+        m = model(OPEN, wrist)
+        return min(({1: 0, 2: s, 3: 2600, 4: 3300} for s in range(1600, 2000, 5)),
+                   key=lambda p: abs(m.height(p) - m.clear - .002))
+
+    def test_palm_down_near_the_table_the_fingers_wait(self):
+        both, link, arm = self.rig(self.low(0), 0)
+        self.close(both)
+        self.assertGreater(min(link.fingers[1:]), 60)
+        self.assertGreaterEqual(arm.model.height(arm.goal), arm.model.clear - .0011)
+        self.assertIn("raise your arm", link.status)
+        arm.goal = arm.present = dict(START)                    # higher up they close
+        self.close(both, start=100)
+        self.assertEqual(max(link.fingers), 0)
+        self.assertIn("HAND LIVE", link.status)
+
+    def test_palm_sideways_the_hand_closes_at_the_table(self):
+        both, link, arm = self.rig(self.low(90), 90)
+        self.close(both)
+        self.assertLess(max(link.fingers[1:]), 20)
+
+    def test_opening_is_never_refused(self):
+        both, link, arm = self.rig(START, 0)
+        self.close(both)
+        arm.goal = arm.present = self.low(0)                    # e.g. let down with a closed hand
+        self.assertLess(arm.model.height(arm.goal), arm.model.clear)
+        self.close(both, value=180, start=100)
+        self.assertEqual(min(link.fingers), 180)
+
+    def test_without_a_model_nothing_changes(self):
+        link = HandLink(Port(), wrist=False)
+        both = MirrorWithHand(SimpleNamespace(state="LIVE", tracking="LIVE", goal=START, present=None,
+                                              frame=lambda *a: None), link)
+        self.close(both)
+        self.assertEqual(max(link.fingers), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

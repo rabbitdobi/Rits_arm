@@ -8,10 +8,13 @@ arm's own base, and the palm is not further out than the shoulder can lift.
 Only for the arm over the top (arm_side). Metres; x forward from the base axis, z up from the
 table. The base angle does not matter: the table is the same all round.
 """
+import copy
 import json
 import math
 from datetime import datetime
 from pathlib import Path
+
+import hand_shape
 
 BENCH = Path(__file__).resolve().parent / "lab_arm_model.json"     # the lab arm, measured 2026-12-23
 PATH = Path(__file__).resolve().parent / "calibration" / "arm_model.json"
@@ -47,7 +50,23 @@ class ArmModel:
         self.upper, self.fore, self.hand, self.shoulder = upper, fore, hand, shoulder
         self.palm = hand * PALM / HAND
         self.elbow_radius, self.wrist_radius = elbow_radius, wrist_radius
+        self.set_hand()
         self.zero = tuple(math.radians(v) for v in (level, straight, wrist))    # measured zero angles, degrees
+
+    def set_hand(self, fingers=None, wrist=None):
+        """What the hand was last told: five finger values and its wrist servo's value.
+
+        Without it: open and palm down, as it was when the table was touched."""
+        self.fingers, self.wrist_turn = None if fingers is None else tuple(fingers), wrist
+        self.palm_down = hand_shape.palm_down(wrist)
+        self.low_points = [] if fingers is None else hand_shape.low_points(self.fingers, wrist, self.hand)
+
+    def hand_fits(self, poses, fingers, wrist):
+        """True if the hand may take this shape at all these arm poses: clear of the table, or at
+        least no lower than it is now."""
+        new = copy.copy(self)
+        new.set_hand(fingers, wrist)
+        return all(new.height(p) >= min(self.clear, self.height(p)) - 0.001 for p in poses)
 
     @classmethod
     def load(cls, path=None):
@@ -79,9 +98,17 @@ class ArmModel:
         """(x, z) of the lowest point."""
         p = self.points(pose)
         (ex, ez), (wx, wz), (tx, tz) = p["elbow"], p["wrist"], p["tips"]
-        return min(((ex, ez - self.elbow_radius), (wx, wz - self.wrist_radius), (tx, tz),
-                    *((wx + k * (tx - wx), wz + k * (tz - wz) - thick) for k, thick in PALM_THICK)),
-                   key=lambda q: q[1])
+        spots = [(ex, ez - self.elbow_radius), (wx, wz - self.wrist_radius)]
+        side = self.wrist_turn is not None and self.palm_down < 1       # turned: less of its thickness below
+        spots += [(wx + k * (tx - wx), wz + k * (tz - wz) - (
+                   thick * self.palm_down + hand_shape.HALF_WIDTH * math.sqrt(1 - self.palm_down ** 2) if side else thick))
+                  for k, thick in PALM_THICK]
+        if self.low_points:
+            ca, sa = (tx - wx) / self.hand, (tz - wz) / self.hand
+            spots += [(wx + x * ca + n * sa, wz + x * sa - n * ca) for x, n in self.low_points]
+        else:
+            spots.append((tx, tz))
+        return min(spots, key=lambda q: q[1])
 
     def margins(self, pose):
         """{limit: distance to it}, metres (joints: scaled to metres at the arm's length); negative = beyond."""
