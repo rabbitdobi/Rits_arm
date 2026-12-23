@@ -265,6 +265,10 @@ class MirrorWithHand:
     def hand_status(self):
         return self.hand.status
 
+    @property
+    def fingers(self):
+        return self.hand.fingers      # as last sent: thumb first, 0 fist .. 180 open
+
     def frame(self, frame, key, captured, now):
         self._arm.frame(frame, key, captured, now)
         # LIVE includes a grace period during total loss. Require a fresh arm observation.

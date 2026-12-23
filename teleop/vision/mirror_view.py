@@ -167,8 +167,14 @@ def draw_arm(img, arm, filtered, states):
 def render_mirror(
     image, arm, live, fps, elapsed_ms, filtered=True, view="Camera", recording=False
 ):
-    out = np.empty((608, 1184, 3), np.uint8)
-    out[:] = BG
+    robot = getattr(live, "model", None) is not None      # only the arm over the top has a model
+    if robot:
+        from arm_view3d import WIDTH, draw_robot
+    whole = np.empty((608, 1184 + (WIDTH if robot else 0), 3), np.uint8)
+    whole[:] = BG
+    out = whole[:, :1184]
+    if robot:
+        draw_robot(whole, live)
     out[64:544, 640:] = PANEL
     camera = out[64:544, :640]
     states = [joint_state(live, m) for m in range(1, 5)]
@@ -275,4 +281,4 @@ def render_mirror(
         cv2.rectangle(out, (x, 561), (x + 31, 591), LINE, -1)
         label(out, key, x + 9, 583, 0.56, RED if key == "S" else TEXT)
         label(out, txt, x + 45, 583, 0.54, TEXT)
-    return out
+    return whole

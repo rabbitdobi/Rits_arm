@@ -35,6 +35,8 @@ def snapshot(live):
         value = getattr(live, n)
         view[n] = None if value is None else type(value)(value)
     view["hand_status"] = getattr(live, "hand_status", None)
+    view["model"] = getattr(live, "model", None)      # never changes during a run
+    view["fingers"] = list(live.fingers) if getattr(live, "fingers", None) is not None else None
     return SimpleNamespace(**view)
 
 
@@ -64,7 +66,7 @@ STALE_S = 2.0   # no new picture for this long while frames are waiting: the vie
 def notice(text, picture=None):
     """Picture made by the main loop itself: before the first drawing, or when drawing fails."""
     out = np.zeros((608, 1184, 3), np.uint8) if picture is None else picture.copy()
-    cv2.rectangle(out, (0, 270), (1184, 330), (40, 40, 200) if picture is not None else (34, 29, 24), -1)
+    cv2.rectangle(out, (0, 270), (out.shape[1], 330), (40, 40, 200) if picture is not None else (34, 29, 24), -1)
     cv2.putText(out, text, (24, 309), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255), 2, cv2.LINE_AA)
     return out
 

@@ -73,10 +73,15 @@ class ArmModel:
 
     def height(self, pose):
         """Lowest point of the arm above the table. The fingertips count without thickness."""
+        return self.lowest(pose)[1]
+
+    def lowest(self, pose):
+        """(x, z) of the lowest point."""
         p = self.points(pose)
-        wrist, tips = p["wrist"][1], p["tips"][1]
-        return min(p["elbow"][1] - self.elbow_radius, wrist - self.wrist_radius, tips,
-                   *(wrist + k * (tips - wrist) - thick for k, thick in PALM_THICK))
+        (ex, ez), (wx, wz), (tx, tz) = p["elbow"], p["wrist"], p["tips"]
+        return min(((ex, ez - self.elbow_radius), (wx, wz - self.wrist_radius), (tx, tz),
+                    *((wx + k * (tx - wx), wz + k * (tz - wz) - thick) for k, thick in PALM_THICK)),
+                   key=lambda q: q[1])
 
     def margins(self, pose):
         """{limit: distance to it}, metres (joints: scaled to metres at the arm's length); negative = beyond."""
