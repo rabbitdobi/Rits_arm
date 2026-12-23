@@ -251,6 +251,10 @@ def arguments():
     mirror.add_argument("--depth-guard", action="store_true", help="Screen elbow depth using recent arm lengths")
     mirror.add_argument("--elbow-consensus", action="store_true",
                         help="Experimental: retain consistent D455 depth when the Pose calibration exaggerates a bend")
+    mirror.add_argument("--by-joint", action="store_true",
+                        help="Arm over the top: copy each joint, as before 2026-12-23 evening, instead of the hand's path")
+    mirror.add_argument("--hand-scale", type=float, default=0.6,
+                        help="Arm over the top: robot centimetres per centimetre of your hand (default 0.6)")
     mirror.add_argument("--recover-elbow", action="store_true",
                         help="Experimental short elbow overlap recovery, relative IDs 002 and 003 only")
     mirror.add_argument("--record-depth", action="store_true",
@@ -343,6 +347,8 @@ def arguments():
         if args.shoulder_floor is not None and (args.absolute or 2 not in args.joints
                                                 or not 0 <= args.shoulder_floor <= 4095):
             parser.error("--shoulder-floor requires relative ID 002 and a value in [0, 4095]")
+        if not 0.2 <= args.hand_scale <= 1:
+            parser.error("--hand-scale must be in [0.2, 1]")
         if not 0 <= args.shoulder_down_deg <= 120:
             parser.error("--shoulder-down-deg takes a value in [0, 120] (0 = no extra limit)")
         if not 0 <= args.shoulder_board <= 4095:
@@ -634,7 +640,7 @@ def run_mirror(bus, limits, args, stack):
                                    elbow_consensus=args.elbow_consensus,
                                    base_depth=not args.no_base_depth, base_band_deg=args.base_band_deg,
                                    torso_compensation=args.torso_compensation,
-                                   depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
+                                   by_joint=args.by_joint, hand_scale=args.hand_scale, depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
                                    start_goal=goal, limits=limits, cable_limits=cable,
                                    hand=None if not args.hand_port else dict(
@@ -674,7 +680,12 @@ def run_mirror(bus, limits, args, stack):
     stack.callback(hold_on_exit)
     write_end(end_path, **end)
 
-    live = MirrorControl(bus, limits, args.joints, args.signs, args.gains, args.range_deg,
+    # One joint alone (the menu's t) and the arm under its base are still copied joint by joint.
+    by_hand = bus.over and set(args.joints) == set(JOINTS) and not args.by_joint and not args.recover_elbow
+    if by_hand:
+        print(f"The robot's palm copies the path of your hand, {args.hand_scale:g} cm per cm, and stays level. "
+              "--by-joint copies each joint instead.")
+    live = MirrorControl(bus, limits, sorted(args.joints) if by_hand else args.joints, args.signs, args.gains, args.range_deg,
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
                          start_delay=5.0, robot_zero=robot_zero,
                          shoulder_down_deg=args.shoulder_down_deg or None,
@@ -684,7 +695,8 @@ def run_mirror(bus, limits, args, stack):
                          torso_compensation=args.torso_compensation,
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
-                         model=arm_model.ArmModel.load() if bus.over else None)
+                         model=arm_model.ArmModel.load() if bus.over else None,
+                         follow_hand=args.hand_scale if by_hand else None)
     vision = ["--realsense", "--no-trails", "--arm-tracking", "--right-arm-only"]
     if hand_port is None:
         vision.append("--no-hands")

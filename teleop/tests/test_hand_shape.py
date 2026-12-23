@@ -114,6 +114,16 @@ class HandGuardTests(unittest.TestCase):
         self.close(both)
         self.assertLess(max(link.fingers[1:]), 20)
 
+    def test_closing_counts_joints_still_on_their_way(self):
+        both, link, arm = self.rig(START, 0)
+        arm.present, arm.goal = {1: 0, 2: 1881, 3: 2437, 4: 3503}, {1: 0, 2: 1864, 3: 2501, 4: 3476}
+        arm.model.set_hand([95] * 5, 0)
+        between = {1: 0, 2: 1864, 3: 2501, 4: 3503}
+        closed = model([80] * 5, 0)
+        self.assertGreater(min(closed.height(arm.present), closed.height(arm.goal)), closed.clear - .001)
+        self.assertLess(closed.height(between), closed.clear - .001)
+        self.assertFalse(both._fits([80] * 5, 0))
+
     def test_opening_is_never_refused(self):
         both, link, arm = self.rig(START, 0)
         self.close(both)

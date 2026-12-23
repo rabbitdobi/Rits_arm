@@ -274,7 +274,9 @@ class MirrorWithHand:
             hand.fits = self._fits
 
     def _fits(self, fingers, wrist):
-        poses = [p for p in (self._arm.goal, self._arm.present) if p]
+        goal, now = self._arm.goal, self._arm.present or self._arm.goal
+        # Also every mix: the joints may still be on their way, one ahead of another.
+        poses = [{1: 0, 2: a, 3: b, 4: c} for a in {goal[2], now[2]} for b in {goal[3], now[3]} for c in {goal[4], now[4]}]
         return self.model.hand_fits(poses, fingers, wrist if self.hand.wrist else None)
 
     def __getattr__(self, name):

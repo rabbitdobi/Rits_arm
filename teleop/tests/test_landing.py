@@ -67,5 +67,45 @@ class LandingTests(unittest.TestCase):
         self.assertGreaterEqual(min(z), LOWEST - .01)
 
 
+class SagTests(unittest.TestCase):
+    """The shoulder rests below its goal under the arm's weight (bench 2026-12-23 17:34: 16-18 counts)."""
+
+    def rig(self, joints=(3,), sag=18):
+        r = Rig(joints=joints)
+        r.state.update(START)
+        r.c = MirrorControl(r.bus, {m: (0, 4095) for m in START}, joints, arm_side.signs("over"), range_deg=120,
+                            speed_deg=150, goal=dict(START), clock=lambda: r.t, log=r.lines.append, model=MODEL)
+        r.bus.send_pose.side_effect = lambda p: r.state.update({m: v - (sag if m == 2 else 0) for m, v in p.items()})
+        r.bus.send_pose(dict(START))
+        r.run([world(60)] * 20)
+        self.assertEqual(r.c.state, "LIVE")
+        return r
+
+    def test_lost_frames_do_not_lower_the_shoulder(self):
+        for sag in (18, 34):
+            r = self.rig(sag=sag)
+            for _ in range(15):
+                r.run([{}] * 3 + [world(60)] * 4, dt=.05)
+            self.assertEqual(r.c.goal[2], START[2])
+
+    def test_stop_while_rising_stops_at_the_reading(self):
+        r = self.rig(joints=(2,), sag=30)
+        r.c.model = None
+        for i in range(8):
+            r.run([world(60, raise_deg=i * 4)], dt=.05)
+        r.c.raised_at = r.t
+        r.c.frame(world(60), ord("s"), r.t, r.t)
+        self.assertEqual(r.c.state, "STOPPED")
+        self.assertEqual(r.c.goal[2], r.c.present[2])
+
+    def test_sagging_arm_keeps_its_distance_from_the_table(self):
+        r = self.rig()
+        for i in range(80):
+            r.run([world(max(0, 60 - i * 3))], dt=.05)
+        self.assertLess(MODEL.height(r.state), LOWEST + .01)      # it did come down to the limit
+        self.assertGreaterEqual(MODEL.height(r.state), LOWEST - .002)
+        self.assertIn("table", r.c.edge)
+
+
 if __name__ == "__main__":
     unittest.main()

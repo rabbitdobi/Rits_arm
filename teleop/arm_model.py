@@ -90,6 +90,24 @@ class ArmModel:
                     palm=(wx + self.palm * math.cos(c), wz + self.palm * math.sin(c)),
                     tips=(wx + self.hand * math.cos(c), wz + self.hand * math.sin(c)))
 
+    def pitch(self, pose):
+        """Angle of the hand above level, radians."""
+        p = self.points(pose)
+        return math.atan2(p["tips"][1] - p["wrist"][1], p["tips"][0] - p["wrist"][0])
+
+    def pose_for(self, out, up, pitch):
+        """IDs 2-4 that put the palm `out` from the base axis and `up` above the table with the hand
+        at `pitch`, elbow on top; None if the arm is too short or cannot fold that far."""
+        x, z = out - self.palm * math.cos(pitch), up - self.palm * math.sin(pitch) - self.shoulder
+        d = math.hypot(x, z)
+        if not abs(self.upper - self.fore) + 1e-6 < d < self.upper + self.fore - 1e-6:
+            return None
+        a = math.atan2(z, x) + math.acos((self.upper ** 2 + d * d - self.fore ** 2) / (2 * self.upper * d))
+        b = math.atan2(z - self.upper * math.sin(a), x - self.upper * math.cos(a))
+        return {2: round(LEVEL + (a - self.zero[0]) / TURN),
+                3: round(STRAIGHT + (a - b - self.zero[1]) / TURN),
+                4: round(WRIST_STRAIGHT - (pitch - b - self.zero[2]) / TURN)}
+
     def height(self, pose):
         """Lowest point of the arm above the table. The fingertips count without thickness."""
         return self.lowest(pose)[1]

@@ -48,6 +48,7 @@ FRAME_S = 0.067
 DEADBAND_DEG = 1.5
 SMOOTHING = 0.65          # weight of an accepted sample per FRAME_S (higher = less lag)
 LAG_COUNTS = 60           # allowed motor lag behind the goal (beyond normal motion lag)
+RAISED_S = 0.3            # a shoulder goal raised this recently: it is still on its way up
 HOLD_SLACK_COUNTS = 12    # a stop keeps the goal of a motor within this of it (gravity sag, ~1 deg)
 MIN_VISIBILITY = 0.5
 MIN_YAW_REACH_M = 0.10    # upper arm shorter than this seen from above: yaw undefined (hanging)
@@ -595,7 +596,7 @@ class MirrorControl:
                  shoulder_board=SHOULDER_BOARD_COUNTS,
                  adaptive_shoulder=False, soft_return=False, shoulder_floor=None,
                  depth_guard=False, audit_overlap=False, torso_compensation=0.0, recover_elbow=False,
-                 elbow_consensus=False, base_depth=True, base_band_deg=None, model=None):
+                 elbow_consensus=False, base_depth=True, base_band_deg=None, model=None, follow_hand=None):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -605,6 +606,13 @@ class MirrorControl:
         self.edge = []                  # limits of the model that cut the last goal short
         self.joints = [m for m in MOTORS if m in set(joints)]
         self.used = [NAMES[m - 1] for m in self.joints]
+        self.follow = None              # HandFollow: the palm copies the hand's path, not joint by joint
+        if follow_hand is not None:
+            if model is None or self.joints != list(MOTORS) or robot_zero is not None or recover_elbow:
+                raise ValueError("Following the hand needs the arm model and all four joints, relative")
+            from hand_follow import HandFollow
+            self.follow = HandFollow(model, follow_hand)
+            self.used.remove("wrist")   # the robot's hand stays level: the operator's wrist is not needed
         # Needed for the first start. The base has no heading while the upper arm hangs
         # straight down (a common seated rest pose), so it may join later, unless it is
         # the only joint in use.
@@ -680,6 +688,8 @@ class MirrorControl:
         self.steady = []
         self.last_frame = self.last_send = self.last_good = self.last_number = None
         self.present = None
+        self.raised_at = float("-inf")  # when the shoulder was last sent higher or seen going up
+        self.shoulder_low = None
         self.note = None
         self.source, self.operator = {}, False
         # Absolute mode: with the robot's straight-arm encoder readings known, shoulder,
@@ -713,7 +723,15 @@ class MirrorControl:
         positions = self.bus.fast_positions()
         sample = getattr(self.bus, "telemetry", None)
         self.telemetry = sample if isinstance(sample, dict) else None
+        if self.shoulder_low is None or positions[2] < self.shoulder_low:
+            self.shoulder_low = positions[2]
+        elif positions[2] > self.shoulder_low + 4:      # more than noise: it is going up
+            self.shoulder_low, self.raised_at = positions[2], self.clock()
         return positions
+
+    def _resting(self):
+        """The loaded shoulder hangs on its goal, and is not on its way up to it."""
+        return self.model is not None and self.clock() - self.raised_at > RAISED_S
 
     def _hold_here(self):
         """Stop any queued motion: command the motors to where they are now.
@@ -730,10 +748,13 @@ class MirrorControl:
         # A motor already resting at its goal keeps that goal. Under gravity the shoulder sits a
         # few counts below its goal, so re-commanding the reading on every lost frame walked it
         # down (bench 2026-12-18: unused ID 002 went 969 -> 837 over 40 losses).
-        # A tired shoulder keeps its (already eased) goal too: dropping it to the reading would take
-        # away all of its push at once.
+        # Under load it sags by more than that slack: in the 2026-12-23 17:34 run 13 lost frames took
+        # it 14 deg down (1950 -> 1792). So the shoulder keeps its goal while resting on it: that
+        # push carries the arm. Only one that was being raised a moment ago stops at the reading,
+        # else it would go on rising after S. A tired one keeps its (already eased) goal always.
+        resting = self.tired or self._resting()
         here = {m: self.goal[m] if abs(source[m] - self.goal[m]) <= HOLD_SLACK_COUNTS
-                or (m == 2 and self.tired and 0 < self.goal[m] - source[m] <= self.stall_counts) else source[m]
+                or (m == 2 and resting and 0 < self.goal[m] - source[m] <= self.stall_counts) else source[m]
                 for m in self.goal}
         # A stop never moves a motor: one already under the board line is held where it is
         # (not pushed further), rather than pulled back up to the line.
@@ -814,6 +835,8 @@ class MirrorControl:
                 self.filters[n].reset(zero[n])
             self.zero = zero
             self.start = dict(self.goal)
+            if self.follow is not None:
+                self.follow.reset()
             self.resync = False
         else:
             # Resuming: keep the same correspondence (re-zeroing here used to shift it by
@@ -839,6 +862,8 @@ class MirrorControl:
         if first:
             # Only absolute joints have somewhere to travel: to the operator's actual angles.
             self.catching_up = {NAMES[m - 1] for m in self.joints if m in self.absolute}
+            if self.follow is not None and not self.follow.starts_well(self.start):
+                self.catching_up = set(self.used)      # the palm first comes into its range, slowly
         else:
             self.catching_up = {n for n in self.used if zero.get(n) is not None}
         self.resync = bool(self.catching_up)
@@ -1027,7 +1052,9 @@ class MirrorControl:
         self.resent["supply"] = now
         pose = dict(self.present)
         if self.goal[2] > pose[2]:
-            pose[2] = min(self.goal[2], pose[2] + STALL_LIGHT_COUNTS)
+            # Resting under load it keeps its goal: less push at every pause would walk it down.
+            keep = self._resting() and self.goal[2] - pose[2] <= self.stall_counts
+            pose[2] = self.goal[2] if keep else min(self.goal[2], pose[2] + STALL_LIGHT_COUNTS)
         pose = {m: max(self.limits[m][0], min(self.limits[m][1], v)) for m, v in pose.items()}
         pose = {m: self.goal[m] if abs(self.goal[m] - self.present[m]) <= STALL_LIGHT_COUNTS else v
                 for m, v in pose.items()}
@@ -1050,10 +1077,46 @@ class MirrorControl:
         self.edge = []
         if self.model is None:
             return step
-        inside = self.model.limit(self.goal, step)
+        # The arm hangs below the shoulder's goal by its sag (1.5 deg in the 17:34 run, which put the
+        # hand 8 mm lower than the limit): judge the poses it will really have.
+        sag = 0 if self.present is None else max(0, min(self.stall_counts, self.goal[2] - self.present[2]))
+        real = lambda pose: {**pose, 2: pose[2] - sag}
+        inside = self.model.limit(real(self.goal), real(step))
+        inside = {**inside, 2: inside[2] + sag}
         if inside != step:
-            self.edge = self.model.blocked(step)
+            self.edge = self.model.blocked(real(step))
         return inside
+
+    def _on_the_way(self, step):
+        """Shorten a step whose joints could pass too low in between, one being faster than another.
+
+        In a replay (15:32 run) goals 2.2 and 4.1 cm above the table had the hand at 0.2 cm for a
+        moment. Every mix of where the joints are and where they are sent must be clear."""
+        if self.model is None or self.present is None:
+            return step
+        now = self.model.height(self.present)
+        enough = self.model.clear - 0.004
+        if now < enough:
+            enough = now - 0.0005              # already too low: only ways that do not go lower
+
+        def clear(pose):
+            pairs = [{self.present[m], pose[m], (self.present[m] + pose[m]) // 2} for m in (2, 3, 4)]
+            return all(self.model.height({1: 0, 2: a, 3: b, 4: c}) >= enough
+                       for a in pairs[0] for b in pairs[1] for c in pairs[2])
+
+        if clear(step):
+            return step
+        part = lambda k: {m: v if m == 1 else self.goal[m] + round((v - self.goal[m]) * k) for m, v in step.items()}
+        low, high = 0.0, 1.0
+        for _ in range(5):
+            middle = (low + high) / 2
+            low, high = (middle, high) if clear(part(middle)) else (low, middle)
+        if low == 0.0 and not clear(self.goal):
+            # Even what was sent before is not clear on its way: stop elbow and wrist where they are.
+            hold = {**self.goal, 3: self.present[3], 4: self.present[4]}
+            if clear(hold):
+                return hold
+        return part(low)
 
     def _land(self, step, dt):
         """Shorten a step that brings the hand down too fast. The base turns freely."""
@@ -1082,6 +1145,8 @@ class MirrorControl:
     def _cap_lift(self, here, lead, now):
         """Keep the shoulder's goal at most `lead` counts above where it is."""
         cap = here + lead
+        if self.model is not None and self.model.height(self.present) < self.model.clear + 0.01:
+            cap = max(cap, self.goal[2])       # giving way here would lay the hand on the table
         low, _ = self._bounds(2)
         if cap < low and lead <= STALL_LIGHT_COUNTS:
             cap = low  # only easing off: the lowest allowed goal is as far as it goes
@@ -1186,7 +1251,19 @@ class MirrorControl:
             elif now - self.base_steady_since >= BASE_SETTLE_S:
                 self.base += math.copysign(min(abs(gap), BASE_SETTLE_DEG_S * min(dt, STEP_DT_MAX)), gap)
 
+    def _target_by_hand(self, fresh):
+        """All joints together, for the palm; none moves unless the hand's place is known."""
+        if not {"shoulder", "elbow"} <= fresh or any(self.zero.get(n) is None for n in ("shoulder", "elbow")):
+            return dict(self.goal)
+        target = self.follow.target(self.start, self.zero, {n: f.value for n, f in self.filters.items()},
+                                    self.signs[1], min(STEP_DT_MAX, self.clock() - self.last_send))
+        if target is None:
+            return dict(self.goal)
+        return {m: int(max(self._bounds(m)[0], min(self._bounds(m)[1], v))) for m, v in target.items()}
+
     def _target(self, fresh=None, recovery=None):
+        if self.follow is not None:
+            return self._target_by_hand(set(self.used) if fresh is None else fresh)
         target = {}
         for motor, name in zip(MOTORS, NAMES):
             value = self.base if name == "base" else self.filters[name].value
@@ -1283,6 +1360,9 @@ class MirrorControl:
         fresh = not gap and self.clock() - captured <= MAX_GAP
 
         skeleton, depth, distance = self.measure(frame) if fresh else (None, {}, None)
+        if self.follow is not None and fresh:
+            from hand_follow import measured
+            skeleton, depth = measured(frame, skeleton, depth)
         self.view_issue = None if fresh else "Camera frame delayed"
         if fresh and (frame.get("human_arm") or {}).get("operator") == "other person":
             self.view_issue = "Someone else in view is ignored. New operator: press R"
@@ -1419,8 +1499,12 @@ class MirrorControl:
                 fresh_joints.add(n)
             if "base" in fresh_joints:
                 self._update_base(captured)
+            if self.follow is not None:
+                verdicts["wrist"] = "ok" if verdicts.get("elbow") == verdicts.get("shoulder") == "ok" else "missing"
         tracked_all = all(seen[n] for n in self.required)
         tracked = bool(fresh_joints & set(self.used)) if self.state == "LIVE" else tracked_all
+        if self.follow is not None and self.state == "LIVE":
+            tracked = {"shoulder", "elbow"} <= fresh_joints     # else the hand's place is not known
         if self.audit_overlap and self.state == "LIVE" and 3 in self.joints:
             if "elbow" in fresh_joints:
                 self.recovery.observe(captured, self.filters["elbow"].value, points)
@@ -1490,17 +1574,23 @@ class MirrorControl:
                 # writes cannot pile up into a jump. The profile velocity caps the rest.
                 dt = min(STEP_DT_MAX, self.clock() - self.last_send)
                 power = self._supply_scale()
-                step = {}
+                step, most = {}, {}
                 for m in self.goal:
                     name = NAMES[m - 1]
-                    slow = name in self.catching_up or (name == "elbow" and recovery is not None)
+                    slow = name in self.catching_up or (self.follow and self.catching_up) or (name == "elbow" and recovery is not None)
                     speed = min(self.speed_counts, RESYNC_SPEED_DEG * COUNTS_PER_DEG) if slow else self.speed_counts
                     age = captured - self.returned_at.get(name, -math.inf)
                     if age < 0.08:
                         initial = min(speed, RESYNC_SPEED_DEG * COUNTS_PER_DEG)
                         speed = initial + (speed - initial) * max(0.0, age) / 0.08
-                    limit = max(1, int(speed * power * dt))
-                    s = self.goal[m] + max(-limit, min(limit, target[m] - self.goal[m]))
+                    most[m] = max(1, int(speed * power * dt))
+                share = 1.0
+                if self.follow is not None:     # all joints arrive together: the palm goes straight there
+                    share = min([1.0] + [most[m] / abs(target[m] - self.goal[m]) for m in self.goal
+                                         if target[m] != self.goal[m]])
+                for m in self.goal:
+                    limit = most[m]
+                    s = self.goal[m] + max(-limit, min(limit, round((target[m] - self.goal[m]) * share)))
                     lead = max(STALL_LIGHT_COUNTS, int(2 * self.max_step * power))
                     # The shoulder lifts the whole arm: its push is limited while moving too.
                     up = min(lead, max(STALL_LIGHT_COUNTS, self.stall_counts)) if m == 2 else lead
@@ -1527,7 +1617,12 @@ class MirrorControl:
                 step = self._land(self._inside(step), dt)
                 if self.landing:             # a part of an allowed step can leave the limits by a few mm
                     step = self._inside(step)
+                step = self._on_the_way(step)
+                if self.follow is not None and not self.edge:
+                    self.edge = list(self.follow.limited)
                 if step != self.goal:
+                    if step[2] > self.goal[2]:
+                        self.raised_at = self.clock()
                     self.bus.send_pose(step)
                     self.goal = sent = step
                 for m in self.joints:
