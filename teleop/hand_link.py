@@ -23,6 +23,7 @@ WRIST_STEP = 6           # max change per packet: 120 units/s
 JUMP_FRACTION = 1 / 3    # a wrist target this far (of the stop-to-stop travel) from the last one ...
 JUMP_SECONDS = 0.3       # ... must last this long: palm landmarks flip for a few frames
 GRIP_ON, GRIP_OFF = 70, 90  # finger values: 3 of the 4 fingers below ON = grip, until fewer are below OFF
+THUMB_OPEN = 120         # with at least three fingers this far open the thumb opens too
 MAX_STEP_SECONDS = .10   # never spend more than two ticks of motion on one packet
 WRIST_FILE = Path(__file__).resolve().parent / "calibration" / "hand_wrist.json"
 DEFAULT_WRIST = dict(palm=45, back=135, neutral=90)  # safe until measured
@@ -136,9 +137,11 @@ class HandLink:
         """Digits with the thumb closed along with a grip. The thumb's own range is learnt from
         rare extremes, so in a real fist it stopped a third open (2026-12-23) and held nothing."""
         self.gripping = self.steady and sum(v < (GRIP_OFF if self.gripping else GRIP_ON) for v in digits[1:]) >= 3
-        if not self.gripping:
-            return digits
         a, b = sorted(digits[1:])[1:3]
+        if not self.gripping:
+            # And opening with an open hand: seen from the side the thumb often reads as closed
+            # (4-21 with four open fingers, 2026-12-23 17:55), which would push a cup away.
+            return [max(digits[0], (a + b) / 2), *digits[1:]] if self.steady and a > THUMB_OPEN else digits
         return [min(digits[0], (a + b) / 2), *digits[1:]]
 
     def _step(self, base, previous, now):

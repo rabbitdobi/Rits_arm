@@ -117,6 +117,7 @@ VOLT_REST_S = 1.0         # move again after this long above VOLT_SLOW
 VOLT_DEAD_S = 5.0         # not back by then: the supply cannot even hold the arm
 VOLT_HOLDS = 3            # this many holds within VOLT_WINDOW_S: stop until G
 VOLT_WINDOW_S = 30.0
+LIFT_LEAD = int(9 * 4096 / 360)  # following the hand, the shoulder may be sent this far above where it is
 STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
 SHOULDER_DOWN_DEG = 15.0  # optional max shoulder travel downward from the start (--shoulder-down-deg)
 # The upper arm meets the board at ID 002 ~817-825 counts (bench 2026-12-16 and 12-18). The
@@ -690,6 +691,7 @@ class MirrorControl:
         self.present = None
         self.raised_at = float("-inf")  # when the shoulder was last sent higher or seen going up
         self.shoulder_low = None
+        self.sag = 0
         self.note = None
         self.source, self.operator = {}, False
         # Absolute mode: with the robot's straight-arm encoder readings known, shoulder,
@@ -1079,7 +1081,9 @@ class MirrorControl:
             return step
         # The arm hangs below the shoulder's goal by its sag (1.5 deg in the 17:34 run, which put the
         # hand 8 mm lower than the limit): judge the poses it will really have.
-        sag = 0 if self.present is None else max(0, min(self.stall_counts, self.goal[2] - self.present[2]))
+        # While it is being raised the gap is not sag but the way still to go: the last sag stays.
+        gap = 0 if self.present is None else max(0, min(self.stall_counts, self.goal[2] - self.present[2]))
+        self.sag = sag = gap if self._resting() else min(gap, self.sag)
         real = lambda pose: {**pose, 2: pose[2] - sag}
         inside = self.model.limit(real(self.goal), real(step))
         inside = {**inside, 2: inside[2] + sag}
@@ -1106,17 +1110,29 @@ class MirrorControl:
 
         if clear(step):
             return step
-        part = lambda k: {m: v if m == 1 else self.goal[m] + round((v - self.goal[m]) * k) for m, v in step.items()}
-        low, high = 0.0, 1.0
-        for _ in range(5):
-            middle = (low + high) / 2
-            low, high = (middle, high) if clear(part(middle)) else (low, middle)
-        if low == 0.0 and not clear(self.goal):
+        if not clear(self.goal):
             # Even what was sent before is not clear on its way: stop elbow and wrist where they are.
             hold = {**self.goal, 3: self.present[3], 4: self.present[4]}
             if clear(hold):
                 return hold
-        return part(low)
+        floor = min(self.model.height(self.goal), self.model.height(step)) - 0.001      # nor down faster
+        fits = lambda pose: (self.model.height(pose) >= floor and self.model.allowed(pose, self.goal)
+                             and clear(pose))
+        # Joint by joint, the one that lifts most first. Shortening all alike stopped every lift near
+        # the table: levelling the hand dips the fingertips until the shoulder is up (17:55 run).
+        pose = {**self.goal, 1: step[1]}
+        order = sorted((2, 3, 4), key=lambda m: -self.model.height({**self.goal, m: step[m]}))
+        for m in order:
+            start, end = pose[m], step[m]
+            if fits({**pose, m: end}):
+                pose[m] = end
+                continue
+            low, high = 0.0, 1.0
+            for _ in range(5):
+                middle = (low + high) / 2
+                low, high = (middle, high) if fits({**pose, m: start + round((end - start) * middle)}) else (low, middle)
+            pose[m] = start + round((end - start) * low)
+        return pose
 
     def _land(self, step, dt):
         """Shorten a step that brings the hand down too fast. The base turns freely."""
@@ -1594,7 +1610,15 @@ class MirrorControl:
                     lead = max(STALL_LIGHT_COUNTS, int(2 * self.max_step * power))
                     # The shoulder lifts the whole arm: its push is limited while moving too.
                     up = min(lead, max(STALL_LIGHT_COUNTS, self.stall_counts)) if m == 2 else lead
+                    if m == 2 and self.follow is not None:
+                        up = max(up, LIFT_LEAD)
                     step[m] = max(self.present[m] - lead, min(self.present[m] + up, s))
+                if self.follow is not None and target[2] > self.goal[2]:
+                    # The shoulder lifts slowly under its load. Elbow and wrist that run ahead bring the
+                    # hand near the table, which then held the whole arm down (17:55 run: 2 s to rise).
+                    part = max(0.0, (step[2] - self.goal[2]) / (target[2] - self.goal[2]))
+                    for m in (3, 4):
+                        step[m] = self.goal[m] + round((step[m] - self.goal[m]) * min(1.0, part / max(share, 1e-6)))
                 # Never let the motor-lead clamp pull a normal tracking command
                 # below the configured floor. A stop holds the measured pose.
                 if self.configured_floor is not None and step[2] < self.configured_floor:

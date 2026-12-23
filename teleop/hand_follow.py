@@ -23,8 +23,14 @@ UPPER_M, FORE_M = 0.28, 0.25      # an average adult's arm; an error only change
 SCALE = 0.6                       # robot centimetres per operator centimetre
 INSIDE = 0.003                    # stay this far inside the model's limits
 MIDDLE = (0.295, 0.16)            # palm out and up, allowed with a level hand in every shape
+TILT = math.radians(35)           # the hand points up by this much more ...
+TILT_FROM, TILT_TO = 0.16, 0.32   # ... between these palm heights: level, it could not go above 26 cm
 DEADBAND_M = 0.004                # robot palm
-SLIP = 0.15                       # at most this fast (robot m/s): a short wrong reading shifts little
+SLIP = 0.10                       # at most this fast (robot m/s): a short wrong reading shifts little
+
+
+def tilt(up):
+    return TILT * max(0.0, min(1.0, (up - TILT_FROM) / (TILT_TO - TILT_FROM)))
 
 
 def _line(start, end):
@@ -75,7 +81,7 @@ class HandFollow:
         return self._ok(*self.model.points(start)["palm"], self._pitch(start)) is not None
 
     def _pitch(self, start):
-        pitch = self.model.pitch(start)
+        pitch = self.model.pitch(start) - tilt(self.model.points(start)["palm"][1])
         return pitch if self._ok(*MIDDLE, pitch) else self.model.pitch({1: 0, **GOOD_START})
 
     def target(self, start, zero, now, sign=1, dt=0.05):
@@ -103,7 +109,7 @@ class HandFollow:
         return {1: start[1] + round(sign * math.atan2(side, max(away, 0.05)) * 2048 / math.pi), **pose}
 
     def _ok(self, out, up, pitch):
-        pose = self.model.pose_for(out, up, pitch)
+        pose = self.model.pose_for(out, up, pitch + tilt(up))
         return pose if pose and min(self.model.margins({1: 0, **pose}).values()) >= INSIDE else None
 
     def _towards(self, wanted, middle, at):
@@ -123,13 +129,15 @@ class HandFollow:
         pose = self._ok(out, up, pitch)
         if pose:
             return pose
-        free = self.model.pose_for(out, up, pitch)
+        free = self.model.pose_for(out, up, pitch + tilt(up))
         self.limited = ["reach"] if free is None else [
             name for name, room in self.model.margins({1: 0, **free}).items() if room < INSIDE]
-        out = self._towards(out, MIDDLE[0], lambda v: self._ok(v, MIDDLE[1], pitch))
-        if out is None:
+        # Height first: a raised hand also comes nearer to the shoulder, and keeping that distance would
+        # hold the palm at 17 cm. At every height the middle distance is allowed.
+        up = self._towards(up, MIDDLE[1], lambda v: self._ok(MIDDLE[0], v, pitch))
+        if up is None:
             return None
-        # Off the edge by more than a motor count, or rounding would block some heights there.
-        out += max(-0.002, min(0.002, MIDDLE[0] - out))
-        up = self._towards(up, MIDDLE[1], lambda v: self._ok(out, v, pitch))
-        return None if up is None else self._ok(out, up, pitch)
+        # Off the edge by more than a motor count, or rounding would block some distances there.
+        up += max(-0.002, min(0.002, MIDDLE[1] - up))
+        out = self._towards(out, MIDDLE[0], lambda v: self._ok(v, up, pitch))
+        return None if out is None else self._ok(out, up, pitch)

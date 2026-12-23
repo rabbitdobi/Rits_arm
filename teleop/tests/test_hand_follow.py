@@ -12,7 +12,7 @@ import arm_side
 import linux_teleop
 from arm_mirror import MirrorControl
 from arm_model import BENCH, CLEAR, GOOD_START, REACH, TURN, ArmModel
-from hand_follow import HandFollow, hand_at
+from hand_follow import HandFollow, hand_at, tilt
 from test_arm_mirror import IdentityElbow, Rig, hide_wrist, world
 
 START = {1: 1450, **GOOD_START}
@@ -68,7 +68,7 @@ class GeometryTests(unittest.TestCase):
                 pose = follow.reachable(out, up, m.pitch(START))
                 self.assertIsNotNone(pose)
                 self.assertEqual(m.blocked({1: 0, **pose}), [])
-                self.assertAlmostEqual(m.pitch(pose), m.pitch(START), delta=.004)
+                self.assertAlmostEqual(m.pitch(pose), m.pitch(START) + tilt(m.points({1: 0, **pose})["palm"][1]), delta=.006)
                 if last:
                     self.assertLess(max(abs(pose[j] - last[j]) for j in pose), 80, (i, pose, last))
                 last = pose
@@ -105,7 +105,7 @@ class FollowTests(FollowRig):
                 now = palm(r.state)
                 for got, begin, d in zip(now, start, want):
                     self.assertAlmostEqual(got - begin, d, delta=.008)
-                self.assertAlmostEqual(model().pitch(r.state), model().pitch(START), delta=.02)
+                self.assertAlmostEqual(model().pitch(r.state), model().pitch(START) + tilt(now[2]), delta=.02)
 
     def test_going_far_slides_along_the_limits(self):
         r, seen = self.rig(), set()
@@ -162,6 +162,49 @@ class FollowTests(FollowRig):
         for kw in (dict(joints=(1, 2, 3, 4), model=None), dict(joints=(2, 3), model=model())):
             with self.assertRaises(ValueError):
                 MirrorControl(Rig().bus, {m: (0, 4095) for m in START}, goal=dict(START), follow_hand=.6, **kw)
+
+
+class SlowShoulderTests(FollowRig):
+    """Motors as in the 2026-12-23 17:55 run: the loaded shoulder rises slowly and hangs below its goal."""
+
+    def motors(self, r):
+        want = dict(r.c.goal)
+        r.bus.send_pose.side_effect = want.update
+        exact = {m: float(v) for m, v in r.state.items()}
+
+        def step(frame, dt=.066):
+            for _ in range(6):
+                for m in exact:
+                    lag = want[m] - exact[m]
+                    v = (4.5 * (lag - 14) if lag > 14 else 8 * min(0, lag)) if m == 2 else 12 * lag
+                    exact[m] += max(-1700, min(1700, v)) * dt / 6
+            r.state.update({m: round(v) for m, v in exact.items()})
+            r.run([frame], dt=dt)
+        return step
+
+    def test_a_raised_hand_lifts_the_arm_from_the_table(self):
+        # The real arm rose 1.3 cm in 2 s: wrist and elbow waited for the shoulder and held it back.
+        r = self.rig()
+        step = self.motors(r)
+        for i in range(60):
+            step(moved_to(up=-.004 * min(i, 35)))
+        low = palm(r.state)[2]
+        for i in range(30):
+            step(moved_to(up=-.14 + .025 * min(i, 12)))
+            self.assertGreaterEqual(r.m.height(r.state), CLEAR - .006)
+        self.assertGreater(palm(r.state)[2] - low, .10)
+
+    def test_wild_movements_stay_off_the_table(self):
+        rng = random.Random(3)
+        r = self.rig()
+        step, at = self.motors(r), [0.0, 0.0, 0.0]
+        for i in range(500):
+            if i % 12 == 0:
+                to = [rng.uniform(-.12, .05), rng.uniform(-.12, .12), rng.uniform(-.14, .16)]
+            at = [a + max(-.04, min(.04, b - a)) for a, b in zip(at, to)]
+            step(moved_to(away=at[0], side=at[1], up=at[2]))
+            self.assertGreaterEqual(r.m.height(r.state), CLEAR - .007, i)
+            self.assertLessEqual(r.m.points(r.state)["palm"][0], REACH + .012, i)
 
 
 class ReviewTests(FollowRig):
