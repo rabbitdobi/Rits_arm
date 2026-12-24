@@ -70,6 +70,7 @@ BASE_CONFIRM_DEG = 25.0           # ...consecutive readings follow each other th
 OPERATOR_Z = (0.7, 2.5)
 OVERLAP_SEGMENT = 0.35    # 2D upper arm or forearm shorter than this x shoulder width: overlapped
 OVERLAP_WRIST = 0.25      # 2D wrist closer to the shoulder than this x shoulder width: overlapped
+HOME_CLEAR_M, HOME_TURN = 0.17, 120   # it turns further than this many counts only with the palm this high
 HOME_SPEED_DEG = 40.0      # going back to the start pose between two rounds
 HOME_NEAR = 40             # counts, 3.5 deg: near enough if a limit (a closed hand, the sag) stops it there
 HOME_UP_M, HOME_S = 0.25, 12.0   # ...first up to this palm height, over bowl and sponge; given up after this long
@@ -787,7 +788,7 @@ class MirrorControl:
     def go_home(self):
         """Back to the start pose by itself, slowly: up, round, down. Then the next start maps the hand anew.
 
-        Same limits, stall and voltage checks as following a hand. Only when nobody reaches in (guide.py). S stops
+        Same limits, stall and voltage checks as following a hand. Right after a round (guide.py), the window warns. S stops
         it, and G lets it finish."""
         up, home = self.follow.over(self.goal, HOME_UP_M), self.follow.over(self.home, HOME_UP_M)
         self.homing = ([] if self.goal == self.home else [
@@ -810,6 +811,9 @@ class MirrorControl:
                 abs(self.home[m] - self.goal[m]) <= HOME_NEAR for m in self.goal)):
             self.homing.pop(0)                      # a limit keeps it from a point on the way, or from the last degrees
             self.home_seen = None, 0.0
+            low = self.model.points(self.present or self.goal)["palm"][1] < HOME_CLEAR_M
+            if self.homing and low and abs(self.home[1] - self.goal[1]) > HOME_TURN:
+                self.homing, self.home_until = [dict(self.home)], -math.inf    # it cannot rise: do not sweep the bowl
         while self.homing and all(abs(self.homing[0][m] - self.goal[m]) <= (0 if len(self.homing) == 1 else 20)
                                   for m in self.goal):
             self.homing.pop(0)

@@ -29,7 +29,7 @@ SCALE = 0.8                       # robot centimetres per operator centimetre (0
 # From the sponge to the bowl the palm goes 30 cm sideways, 38 cm for the hand: past the own face, and in the second
 # round of 2026-12-24 22:16 the base turned to 19 deg where the bowl was at 40. So the hand's way to that side, from
 # its place at the start, counts this much more. The side of the sponge stays as it is: there the hand must aim.
-WIDE = 1.8
+WIDE, WIDE_FROM = 2.0, 0.03       # the second: robot metres over which it grows from 1
 INSIDE = 0.003                    # stay this far inside the model's limits
 MIDDLE = (0.295, 0.16)            # palm out and up, allowed with a level hand in every shape
 TILT = math.radians(35)           # the hand points up by this much more ...
@@ -55,23 +55,24 @@ SLIP = 0.10                       # at most this fast (robot m/s): a short wrong
 # The height keeps its place. Every push down at the table used to raise it for good: by 23 cm in the three rounds
 # of 2026-12-24 21:41, where the hand was down at the lap and 18 fists closed 3-4 cm above the sponge. Now it gives
 # way by SLIP_UP at most and comes back while the hand moves up or down, by this share of the way.
-SLIP_UP, SLIP_BACK = 0.05, 0.3
+SLIP_UP, SLIP_BACK, SLIP_FLAT = 0.05, 0.3, 0.2
 
 # The camera measures the wrist of an open hand too near. In the 28 fists of 2026-12-24 21:41 and 21:52 the hand
 # seemed 5 cm (up to 12) nearer to the shoulder within two frames, stayed so, and was back with the hand open; the
 # measured forearm got shorter too. The palm drew back from 35 to 28 cm while the fingers closed, and out again when
 # they opened, against the sponge. So the palm stays where it is while the hand closes or opens (Grasp), height
-# excepted. What the reading jumped by meanwhile is made up for until the hand is open again, then given back slowly.
+# excepted. What the reading jumped by meanwhile is made up for until the fist is lifted, or open again.
 CLOSING, OPENING, SHUT = 100, 120, 50   # finger values: an open hand below the first closes, a fist above the second
                                   # opens. At the start only below the third is a fist: a V sign is 90
 CHANGE_S, BUSY_S = 0.5, 1.0       # the palm stays this long; at most the second with fingers seen to and fro
 LATE_S = 0.3                      # fingers not seen this long: the jump may have come before they show it
 JUMP_M, JUMP_SIDE_M = 0.10, 0.03  # robot palm: at most this much is made up for (the jump is mostly in depth, towards
                                   # the camera); more is a real movement
-GIVE_BACK = 0.05                  # robot palm, m/s
 # With 10 cm made up for, the palm stayed far out for the whole way to the bowl, where the base hardly turns. Once the
-# fist is this much higher than it was, it has hold of the sponge: then this share of the hand's way is given back.
-LIFTED_M, CARRY_BACK = 0.03, 0.3
+# fist is this much higher than where it closed, it has hold of the sponge: then this share of the hand's way is given
+# back, and with an open hand too. Only on the way: a hand that rests, over the bowl, must not move the palm.
+LIFTED_M, BACK, BACK_MOST = 0.03, 0.3, 0.15     # m, share, m/s
+WAY_M = 0.012                     # noise of a resting hand is no way: robot metres to every side
 
 
 def tilt(up):
@@ -169,11 +170,12 @@ class Grasp:
         self.at = self.sure = (0.0, 0.0)      # the last place; the last one with the fingers seen as before
         self.age = math.inf           # of `sure`
         self.unsure = False
-        self.last, self.low = None, math.inf  # the measured place before; the lowest one of this fist
+        self.rest = None              # the measured place, following like on a rope of WAY_M
+        self.closed_at = None         # height of the fist when it had closed
 
     def lost(self):
         """Not seen for a while: the hand may have opened or closed, and is somewhere else."""
-        self.left, self.age, self.unsure = 0.0, math.inf, True
+        self.left, self.age, self.unsure, self.rest = 0.0, math.inf, True, None
 
     def _look(self, fingers):
         """Open or shut? Begins a change."""
@@ -181,7 +183,7 @@ class Grasp:
             if fingers > OPENING or fingers < SHUT:
                 self.shut = fingers < SHUT
         elif fingers > OPENING if self.shut else fingers < CLOSING:
-            self.shut, self.low = not self.shut, math.inf
+            self.shut, self.closed_at = not self.shut, None
             if not self.unsure:
                 self.left = max(0.0, min(CHANGE_S, BUSY_S - self.busy))
                 if self.age <= LATE_S:
@@ -189,6 +191,14 @@ class Grasp:
             elif not self.shut:
                 self.extra = (0.0, 0.0)       # opened meanwhile: nothing to make up for
         self.unsure = False
+
+    def _way(self, moved):
+        """How far the hand went, without the noise of a resting one."""
+        before = self.rest or moved
+        away = math.dist(moved, before)
+        part = max(0.0, 1 - WAY_M / max(away, 1e-9))
+        self.rest = tuple(b + part * (m - b) for b, m in zip(before, moved))
+        return part * away
 
     def __call__(self, moved, fingers, dt):
         """`moved` without the jump. `fingers`: 0 closed to 180 open, or None if not seen."""
@@ -200,19 +210,25 @@ class Grasp:
             away, side = self.at[0] - moved[0], self.at[1] - moved[1]
             self.extra = (max(0.0 if self.shut else -JUMP_M, min(JUMP_M, away)),      # a fist never seems further out
                           max(-JUMP_SIDE_M, min(JUMP_SIDE_M, side)))
+            self.rest = moved
         else:
-            give = 0.0
-            if not self.shut or (fingers is not None and fingers >= CLOSING):
-                give = GIVE_BACK * dt
-            elif self.last is not None and moved[2] > self.low + LIFTED_M:
-                give = CARRY_BACK * math.dist(moved, self.last)
-            part = max(0.0, 1 - give / max(math.hypot(*self.extra), 1e-9))
+            way = self._way(moved)
+            if self.closed_at is None:
+                self.closed_at = moved[2]
+            if self.shut and (fingers is None or fingers < CLOSING) and self.rest[2] < self.closed_at + LIFTED_M:
+                way = 0.0                     # still on the table
+            part = max(0.0, 1 - min(BACK * way, BACK_MOST * dt) / max(math.hypot(*self.extra), 1e-9))
             self.extra = self.extra[0] * part, self.extra[1] * part
-        self.last, self.low = moved, min(self.low, moved[2])
         self.at = moved[0] + self.extra[0], moved[1] + self.extra[1]
         if self.shut is not None and fingers is not None and (fingers < CLOSING if self.shut else fingers > OPENING):
             self.sure, self.age = self.at, 0.0
         return (*self.at, moved[2])
+
+
+def widen(side):
+    """The way to the side of the bowl counts more: from 1 to WIDE times over WIDE_FROM, without a step."""
+    s = max(0.0, side)
+    return side + (WIDE - 1) * (s * s / (2 * WIDE_FROM) if s < WIDE_FROM else s - WIDE_FROM / 2)
 
 
 class HandFollow:
@@ -280,13 +296,17 @@ class HandFollow:
         turn = first if now["base"] is None else now["base"]
         x0, y0, z0 = hand_at(first or 0.0, zero["shoulder"], zero["elbow"])
         x, y, z = hand_at(turn or 0.0, now["shoulder"], now["elbow"])
-        side = (y - y0) * (WIDE if y > y0 else 1.0)
-        moved = self.grasp(tuple(self.scale * d for d in (x - x0, side, z - z0)), fingers, dt)
+        moved = self.grasp(tuple(self.scale * d for d in (x - x0, y - y0, z - z0)), fingers, dt)
+        moved = moved[0], widen(moved[1]), moved[2]
         self._watch(moved, dt)
-        before = self.last[2]
+        before = self.last
         self.last = moved = self._steady(moved, dt)
-        back = SLIP_BACK * abs(moved[2] - before)
+        back = SLIP_BACK * abs(moved[2] - before[2])
         self.slip[2] -= max(-back, min(back, self.slip[2]))
+        # The same sideways and out, or the next grasp is beside the sponge: by 6.5 cm after one way to the bowl.
+        back = SLIP_FLAT * math.dist(moved[:2], before[:2])
+        part = max(0.0, 1 - back / max(math.hypot(*self.slip[:2]), 1e-9))
+        self.slip[:2] = [part * s for s in self.slip[:2]]
         self.waiting = moved == (0.0, 0.0, 0.0) and self.slip == [0.0, 0.0, 0.0]
         if self.waiting:
             self.limited = []
