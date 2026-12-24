@@ -22,7 +22,7 @@ def _keys(g):
     if g.left is not None:
         return "2  In the bowl     1  Only lifted     0  Missed     T  Redo"
     keys = [] if g.placed or len(g.results) >= g.rounds else ["P  Sponge is back, hands are out"]
-    return "     ".join(keys + ["T  Take back the last result"] * bool(g.results)) or None
+    return "     ".join(keys + ["2 / 1 / 0  Correct the result     T  Redo"] * bool(g.results)) or None
 
 
 def _skeleton(img, arm, filtered, live_now):

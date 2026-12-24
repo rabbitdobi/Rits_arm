@@ -13,7 +13,7 @@ import linux_teleop
 from arm_mirror import AngleFilter, MirrorControl
 from arm_model import BENCH, CLEAR, GOOD_START, REACH, TURN, ArmModel
 from hand_link import HandLink, MirrorWithHand
-from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, ROPE_M, SCALE, HandFollow, hand_at, tilt
+from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, ROPE_M, SCALE, HandFollow, HandPlace, hand_at, tilt
 from test_arm_mirror import IdentityElbow, Rig, hide_wrist, world
 
 START = {1: 1450, **GOOD_START}
@@ -246,6 +246,9 @@ class FollowTests(FollowRig):
     def test_lost_wrist_holds_every_joint(self):
         r = self.rig()
         r.run([moved_to(up=.05)] * 20, dt=.05)
+        def hide_wrist(frame):
+            frame["human_arm"]["points"]["Right_Wrist"].update(valid=False, visible=False)
+            return frame
         r.run([hide_wrist(moved_to(up=.05))], dt=.05)
         goal = dict(r.c.goal)
         r.run([hide_wrist(moved_to(up=.05, side=.1))] * 8, dt=.05)
@@ -342,6 +345,64 @@ class SlowShoulderTests(FollowRig):
             self.assertLessEqual(r.m.points(r.state)["palm"][0], REACH + .012, i)
 
 
+class HandPlaceTests(FollowRig):
+    """2026-12-24 21:31: the skeleton took a hand 50 cm in front of the shoulder for one at 18 cm; no sponge was reached."""
+    def test_reaching_at_the_camera_reaches_out_whatever_the_skeleton_says(self):
+        near, far = palm(START)[0], []
+        for wrong in (False, True):
+            r = self.rig()
+            frame = json.loads(json.dumps(moved_to(away=.03)))
+            if wrong:
+                frame["human_arm"]["world_points"] = moved_to(away=-.10)["human_arm"]["world_points"]
+            r.run([frame] * 60, dt=.05)
+            far.append(palm(r.state)[0])
+        self.assertGreater(far[0] - near, .015)
+        self.assertAlmostEqual(far[0], far[1], delta=.002)
+
+    def test_the_elbow_is_not_needed(self):
+        r = self.rig()
+        frame = json.loads(json.dumps(moved_to(up=.05)))
+        frame["human_arm"]["points"]["Right_Elbow"].update(visible=False, valid=False)
+        frame["human_arm"]["world_points"]["Right_Elbow"]["visibility"] = .1
+        before = palm(r.state)[2]
+        r.run([frame] * 60, dt=.05)
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertGreater(palm(r.state)[2] - before, .02)
+
+    def test_someone_who_moves_nearer_is_measured_anew(self):
+        place = HandPlace()
+        frame = world(**POSE)
+        nearer = json.loads(json.dumps(frame))
+        for p in nearer["human_arm"]["points"].values():
+            p.update({k: p[k] * (1.1 / 1.4) for k in ("X_m", "Y_m", "Z_m")})
+        for i in range(30):
+            place(frame, i * .07)
+        for i in range(30, 75):
+            got = place(nearer, i * .07)
+        self.assertAlmostEqual(place._depth(), nearer["human_arm"]["points"]["Right_Shoulder"]["Z_m"], delta=.01)
+        self.assertIsNotNone(got["elbow"])
+
+    def test_a_hand_held_before_the_shoulder_for_long_is_no_new_shoulder(self):
+        place, frame = HandPlace(), world(**POSE)
+        for i in range(30):
+            place(frame, i * .07)
+        hidden = json.loads(json.dumps(frame))
+        p = hidden["human_arm"]["points"]
+        s, z = p["Right_Shoulder"], p["Right_Wrist"]["Z_m"] - .02
+        s.update(X_m=s["X_m"] / s["Z_m"] * z, Y_m=s["Y_m"] / s["Z_m"] * z, Z_m=z)
+        for i in range(30, 200):
+            place(hidden, i * .07)
+        self.assertAlmostEqual(place._depth(), frame["human_arm"]["points"]["Right_Shoulder"]["Z_m"], delta=.01)
+
+    def test_bad_data_gives_no_place(self):
+        for frame in ({}, {"human_arm": None}, {"human_arm": {"points": {"Right_Wrist": {"valid": True}}}},
+                      {"human_arm": {"points": {"Right_Shoulder": dict(valid=True, visible=True, X_m=0., Y_m=0., Z_m=float("nan"))}}},
+                      {"human_arm": {"points": {n: dict(valid=True, visible=True, X_m=9., Y_m=1., Z_m=65.535)
+                                                for n in ("Right_Shoulder", "Right_Wrist")}}}):
+            got = HandPlace()(frame, 1.0)
+            self.assertTrue(got is None or all(v is None for v in got.values()), frame)
+
+
 class CoveredShoulderTests(FollowRig):
     """2026-12-24 21:23: reaching at the camera puts the wrist in front of the shoulder; the arm froze there."""
     @staticmethod
@@ -351,7 +412,8 @@ class CoveredShoulderTests(FollowRig):
         for name, xy in dict(Left_Shoulder=(.45, .5), Right_Shoulder=(.62, .5), Right_Elbow=(.52, .6),
                              Right_Wrist=(.63, .48)).items():
             points.setdefault(name, dict(visible=True)).update(image_x=xy[0], image_y=xy[1])
-        points["Right_Shoulder"]["Z_m"] = points["Right_Wrist"].get("Z_m")      # the hand is what it measures
+        s, z = points["Right_Shoulder"], points["Right_Wrist"]["Z_m"]            # the hand is what it measures
+        s.update(X_m=s["X_m"] / s["Z_m"] * z, Y_m=s["Y_m"] / s["Z_m"] * z, Z_m=z)
         return frame
 
     def test_the_arm_keeps_following(self):
@@ -359,7 +421,7 @@ class CoveredShoulderTests(FollowRig):
         self.assertTrue(shoulder_covered(self.covered(world(**POSE))["human_arm"]["points"]))
         r = self.rig()
         before = palm(r.state)
-        r.run([self.covered(moved_to(up=.08))] * 60, dt=.05)
+        r.run([self.covered(moved_to(up=.08))] * 100, dt=.05)      # for much longer than the memory
         self.assertEqual(r.c.state, "LIVE")
         self.assertAlmostEqual(palm(r.state)[2] - before[2], SCALE * .08, delta=.01)
 

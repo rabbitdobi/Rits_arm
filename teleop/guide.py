@@ -7,7 +7,9 @@ After the last round, index and little finger up (rock) starts the party. It mov
 Practice leads through one grasp step by step. The rounds follow the experiment plan (2026-12-24): the sponge into
 the bowl within ROUND_S, no help on the way. The robot does not feel the sponge, so the person at the keyboard says
 how a round went: 2 in the bowl, 1 only lifted (5 cm for 3 s), 0 missed. Before each round that person puts the
-sponge back and presses P; until then a V does nothing. T skips the practice, or takes the round back.
+sponge back and presses P; until then a V does nothing. Before the first round it lies there already.
+Nobody has to press anything when the time is up: after JUDGE_S the round counts as missed, and 2, 1 or 0 still
+corrects the last result until the next round starts. T skips the practice, or takes the round back.
 Every round is a line of kind "trial" in the hand log, and is printed. vision/play_view.py draws the window.
 """
 import math
@@ -25,6 +27,7 @@ DONE_S = 4.0
 ROUNDS = 3                      # from the experiment plan
 # 24 whole grasps of 2026-12-24 (open hand, grip, 5 cm up, open again): median 16 s, 90% within 35 s, longest 58 s.
 ROUND_S = 60.0
+JUDGE_S = 5.0                   # time is up: this long for the staff's key, then it counts as missed
 RESULT_S = 4.0                  # how long a round's result is shown
 SETTLE_S = 0.3                  # a fist or an open hand counts after this long
 SHOW_S = 0.8                    # while waiting, the window changes to a step that has lasted this long
@@ -88,6 +91,10 @@ class Guide:
             self.new_operator()
         elif key in ("0", "1", "2") and self.round is not None:
             self._end_round(int(key), now)
+        elif key in ("0", "1", "2") and self.results and self.results[-1] != int(key):
+            self.results[-1] = int(key)          # a wrong key, or none in time
+            self.shown = now + RESULT_S
+            self._record(dict(round=len(self.results), level=int(key), corrected=True), now)
         elif key == "p" and not self.practising and self.round is None and len(self.results) < ROUNDS:
             self.placed = True
         elif key == "t":
@@ -101,7 +108,7 @@ class Guide:
 
     def _rounds(self, now):
         """Practice is over: the arm waits for the sponge and the first V sign."""
-        self.practising, self.placed, self.note = False, False, None
+        self.practising, self.placed, self.note = False, True, None      # the sponge lies there already
         self.arm.pause("before the first round")
 
     def _end_round(self, level, now):
@@ -199,6 +206,8 @@ class Guide:
             return 0.0
         if self.round is not None and self.round["end"] is not None:
             self._go("judge", now)               # time is up: how did it go?
+            if now - self.round["end"] >= JUDGE_S:
+                self._end_round(0, now)
             return 0.0
         between = not self.practising and self.round is None
         if between and not self.placed:

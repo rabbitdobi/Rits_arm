@@ -72,6 +72,7 @@ OVERLAP_SEGMENT = 0.35    # 2D upper arm or forearm shorter than this x shoulder
 OVERLAP_WRIST = 0.25      # 2D wrist closer to the shoulder than this x shoulder width: overlapped
 RESYNC_SPEED_DEG = 30.0   # after a pause the arm catches up to the operator this slowly
 RESYNC_DONE_DEG = 4.0
+STEADY_GAP_S = 0.35       # following the hand: a few frames without depth do not start the steady window over
 DISTANCE_KEEP_S = 1.0      # waiting: a missing distance is no reason to start over for this long
 RESUME_S = 0.25           # resuming: about this long of tracked frames...
 RESUME_FRAMES = 3
@@ -165,12 +166,11 @@ def wrap(delta):
     return (delta + 180.0) % 360.0 - 180.0
 
 
-def world_angles(points, image_points=None, covered=False):
+def world_angles(points, image_points=None):
     """Angles (degrees, None where undefined) from pose world points, or None if no arm.
 
     World axes: x right, y down, z away from the camera. image_points, when given, are the
     tracker's per-joint image results; a joint the image tracker marks invisible is unusable.
-    covered: also with the wrist in front of the shoulder (see overlapped).
     """
     if not points:
         return None
@@ -208,7 +208,7 @@ def world_angles(points, image_points=None, covered=False):
             up = _sub([0.0, -1.0, 0.0], [x * -unit[1] for x in unit])
             up = [x / _norm(up) for x in up]
             out["wrist"] = math.degrees(math.atan2(_dot(hand, up), _dot(hand, unit)))
-    for name in overlapped(image_points, covered):
+    for name in overlapped(image_points):
         out[name] = None
     return out
 
@@ -639,7 +639,8 @@ class MirrorControl:
         if follow_hand is not None:
             if model is None or self.joints != list(MOTORS) or robot_zero is not None or recover_elbow:
                 raise ValueError("Following the hand needs the arm model and all four joints, relative")
-            from hand_follow import HandFollow
+            from hand_follow import HandFollow, HandPlace
+            self.place = HandPlace()
             self.follow = HandFollow(model, follow_hand, tilting=not level_hand)
             self.used.remove("wrist")   # the robot's hand stays level: the operator's wrist is not needed
         # Needed for the first start. The base has no heading while the upper arm hangs
@@ -1429,6 +1430,8 @@ class MirrorControl:
             self._hold_here()
             if self.fusion.base is not None:
                 self.fusion.base.reset()
+            if self.follow is not None:
+                self.place.reset()              # another shoulder
             self.zero = self.start = None
             self.catching_up, self.resync = set(), False
             self.not_before = None
@@ -1456,9 +1459,6 @@ class MirrorControl:
         fresh = not gap and self.clock() - captured <= MAX_GAP
 
         skeleton, depth, distance = self.measure(frame) if fresh else (None, {}, None)
-        if self.follow is not None and fresh:
-            from hand_follow import measured
-            skeleton, depth = measured(frame, skeleton, depth)
         self.view_issue = None if fresh else "Camera frame delayed"
         if fresh and (frame.get("human_arm") or {}).get("operator") == "other person":
             self.view_issue = "Someone else in view is ignored. New operator: press R"
@@ -1492,7 +1492,11 @@ class MirrorControl:
                         self.shadow_elbow = round((mapped + camera) / 2, 2)
         in_range = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
         usable = depth if in_range else {k: v for k, v in depth.items() if k != "base"}
-        raw, self.source = self.fusion(skeleton, usable, checked_depth=checked_depth, dt=dt)
+        if self.follow is not None:
+            raw = self.place(frame, captured) if fresh else None
+            self.source = {n: "depth" for n in FUSED + ("base",) if (raw or {}).get(n) is not None}
+        else:
+            raw, self.source = self.fusion(skeleton, usable, checked_depth=checked_depth, dt=dt)
         self.last_raw = raw
         # Keep skeleton.base in the camera frame for offline comparison. Correct
         # before collecting the neutral window, using the same frame as arm_heading.
@@ -1530,7 +1534,7 @@ class MirrorControl:
             self.view_issue = "Bring your right arm into view"
         elif fresh and any(raw.get(n) is None for n in self.used):
             points = (frame.get("human_arm") or {}).get("points") or {}
-            if overlapped(points).intersection(self.used):
+            if self.follow is None and overlapped(points).intersection(self.used):
                 self.view_issue = "Separate shoulder, elbow and wrist in view"
             elif (points.get("Right_Elbow") or {}).get("image_issue") == "low_presence":
                 self.view_issue = "Elbow uncertain. Move it away from your torso"
@@ -1632,7 +1636,7 @@ class MirrorControl:
             elif usable:
                 self.steady.append((captured, raw))
                 self._try_engage(captured)
-            else:
+            elif self.follow is None or not self.steady or captured - self.steady[-1][0] > STEADY_GAP_S:
                 self.steady = []
             if self.state == "WAIT":
                 self._watch_waiting(self.clock())

@@ -2,8 +2,8 @@
 
 Joint by joint, one straight move of the hand needs shoulder, elbow and wrist to agree, on two arms
 with other proportions, and every error adds up at the palm. Here the operator's hand is measured
-relative to the own shoulder: direction of the line shoulder -> wrist, and its length from the elbow's
-bend. How far it has moved since the start, times SCALE, moves the robot's palm the same way: up is
+relative to the own shoulder with the depth camera (HandPlace): direction and length of the line
+shoulder -> wrist. How far it has moved since the start, times SCALE, moves the robot's palm the same way: up is
 up, away from the shoulder is away from the base, sideways turns the base. The model gives the joints
 for it. The operator's wrist joint is not used, so the hand's pitch is free: it stays at the start
 pose's (level) wherever that is possible, and higher up it tilts as far as a place near the base needs.
@@ -12,13 +12,18 @@ With a level hand alone the palm had a ring of 7 cm; tilting more than doubles t
 Going on beyond a limit does not count (like a mouse at the edge of the screen, SLIP): when the hand
 turns back, the arm follows at once instead of waiting until the hand is back where it left the limit.
 
-"Away" is the way the operator's arm points at the start, whichever way they face.
+"Away" is towards the camera, for operator and robot. (Until 2026-12-24 it was the way the arm pointed at the
+start. With a V sign beside the shoulder that is 50 deg to the side, and reaching forward turned the base.)
 """
 import math
 
 import arm_mirror
 from arm_model import GOOD_START
 
+SHOULDER_S, HIDDEN_M = 2.0, 0.15  # HandPlace: memory of the shoulder's depth; this much nearer is a hand before it
+BEHIND_M = 0.10                   # a shoulder this far behind the wrist is seen itself
+FARTHEST_M = 4.0                  # the D455 sometimes sends whole frames of 65.5 m (2026-12-24 21:23)
+NEAREST_M = 0.08                  # a wrist nearer to the shoulder has no direction
 UPPER_M, FORE_M = 0.28, 0.25      # an average adult's arm; an error only changes the scale a little
 SCALE = 0.8                       # robot centimetres per operator centimetre (0.6 until 2026-12-24)
 INSIDE = 0.003                    # stay this far inside the model's limits
@@ -56,27 +61,67 @@ def _line(start, end):
     return out
 
 
-def measured(frame, skeleton, depth):
-    """The controller's angles with "base" and "shoulder" taken from the line shoulder -> wrist."""
-    arm = frame.get("human_arm") or {}
-    if skeleton is not None and arm_mirror.shoulder_covered(arm.get("points")):
-        # Reaching at the camera puts the wrist in front of the shoulder. Dropping these frames froze the arm
-        # six times in 50 s (2026-12-24 21:23), yet the skeleton is calmer here than elsewhere (0.9 against
-        # 2.2 cm from frame to frame, 342 frames of six runs) and does not jump on the way in or out. Only
-        # the depth is useless: the shoulder's is that of the hand.
-        skeleton, depth = arm_mirror.world_angles(arm.get("world_points"), arm["points"], covered=True), {}
-    if skeleton is not None:
-        skeleton = dict(skeleton, base=None, shoulder=None, wrist=None)
-        if skeleton["elbow"] is not None:        # so shoulder, elbow and wrist are all usable
-            s, w = ([arm["world_points"][f"Right_{n}"][k] for k in "xyz"] for n in ("Shoulder", "Wrist"))
-            skeleton.update(_line(s, w))
-    if "elbow" in depth:                          # all three points measured, plausible bone lengths
-        points = (arm.get("stabilized") or arm)["points"]
-        s, w = ([points[f"Right_{n}"][k] for k in ("X_m", "Y_m", "Z_m")] for n in ("Shoulder", "Wrist"))
-        depth = dict(_line(s, w), elbow=depth["elbow"])
-    else:
-        depth = {}
-    return skeleton, depth
+class HandPlace:
+    """Where the operator's wrist is from the shoulder, measured by the depth camera, as the controller's angles.
+
+    The skeleton cannot tell how far a hand reaches towards the camera. In the round of 2026-12-24 21:31 it said
+    17-19 cm while the hand was 45-65 cm in front of the shoulder, so the palm stayed at the base and no sponge was
+    reached; where depth and skeleton disagreed, the skeleton had won. The wrist's depth is there in 91-97% of the
+    frames of six runs, gaps are mostly one frame, and it is no noisier than the skeleton. The elbow is not needed:
+    its angle here stands for the distance (hand_at turns it back).
+
+    The shoulder's own depth is hidden by the hand in front of it, and missing on dark clothes. It moves little,
+    so its last SHOULDER_S count, without those much nearer than the rest.
+    """
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.depths, self.nearer_since, self.ray = [], None, None
+
+    def _shoulder(self, points, wrist, now):
+        p = points.get("Right_Shoulder") or {}
+        place = _xyz(p)
+        if place is not None:
+            self.ray = place[0] / place[2], place[1] / place[2]
+            near = bool(self.depths) and self._depth() - place[2] > HIDDEN_M
+            behind = wrist is not None and place[2] - wrist[2] > BEHIND_M
+            # Much nearer is the hand in front of it. Only if it is that for long, and still behind the wrist, the
+            # person came nearer.
+            self.nearer_since = None if not (near and behind) else self.nearer_since or now
+            if near and behind and now - self.nearer_since > SHOULDER_S:
+                self.depths, self.nearer_since, near = [], None, False
+            if not near and not arm_mirror.shoulder_covered(points):
+                self.depths = [(t, z) for t, z in self.depths if now - t <= SHOULDER_S] + [(now, place[2])]
+        if not self.depths or self.ray is None or not p.get("visible"):
+            return None
+        z = self._depth()
+        return self.ray[0] * z, self.ray[1] * z, z
+
+    def _depth(self):
+        zs = sorted(z for _, z in self.depths)
+        return zs[len(zs) // 2]
+
+    def __call__(self, frame, now):
+        """Angles with None where not measured, or None if there is no arm."""
+        points = (frame.get("human_arm") or {}).get("points") or {}
+        wrist = _xyz(points.get("Right_Wrist") or {})
+        shoulder = self._shoulder(points, wrist, now)
+        if shoulder is None and wrist is None:
+            return None
+        out = dict.fromkeys(arm_mirror.NAMES)
+        if shoulder is None or wrist is None:
+            return out
+        length = max(NEAREST_M, min(UPPER_M + FORE_M, math.dist(shoulder, wrist)))
+        out.update(_line(shoulder, wrist), elbow=math.degrees(math.acos(max(-1.0, min(1.0, (
+            length ** 2 - UPPER_M ** 2 - FORE_M ** 2) / (2 * UPPER_M * FORE_M))))))
+        return out
+
+
+def _xyz(p):
+    values = [p.get(k) for k in ("X_m", "Y_m", "Z_m")]
+    return values if p.get("valid") and all(
+        isinstance(v, (int, float)) and math.isfinite(v) for v in values) and 0.1 < values[2] < FARTHEST_M else None
 
 
 def hand_at(azimuth, elevation, bend):
@@ -138,9 +183,10 @@ class HandFollow:
 
     def target(self, start, zero, now, sign=1, dt=0.05):
         """Joint goals for the operator's angles `now`, given their angles `zero` at the pose `start`."""
-        x0, y0, z0 = hand_at(0.0, zero["shoulder"], zero["elbow"])
-        turn = 0.0 if now["base"] is None or zero.get("base") is None else now["base"] - zero["base"]
-        x, y, z = hand_at(turn, now["shoulder"], now["elbow"])
+        first = zero.get("base")
+        turn = first if now["base"] is None else now["base"]
+        x0, y0, z0 = hand_at(first or 0.0, zero["shoulder"], zero["elbow"])
+        x, y, z = hand_at(turn or 0.0, now["shoulder"], now["elbow"])
         moved = tuple(self.scale * d for d in (x - x0, y - y0, z - z0))
         self._watch(moved, dt)
         self.last = moved = self._steady(moved, dt)

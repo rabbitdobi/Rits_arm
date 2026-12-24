@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 import linux_teleop
-from guide import HOLD_S, ROUND_S, Guide, is_rock, is_v
+from guide import HOLD_S, JUDGE_S, ROUND_S, Guide, is_rock, is_v
 from hand_link import HandLink, MirrorWithHand
 from test_arm_mirror import world
 from test_hand_follow import POSE, FollowRig, moved_to
@@ -105,9 +105,9 @@ class GuideTests(FollowRig):
     def test_time_is_up_during_a_loss(self):
         self.to_rounds()
         self.start()
-        self.show(OPEN, frame={}, seconds=ROUND_S)
+        self.show(OPEN, frame={}, seconds=ROUND_S + JUDGE_S)
         self.show(V, seconds=8)
-        self.assertEqual((self.guide.step, self.arm.state), ("judge", "WAIT"))
+        self.assertEqual((self.guide.step, self.arm.state), ("reset", "WAIT"))
 
     def test_the_next_person_needs_a_sign_again(self):
         self.start()
@@ -178,7 +178,7 @@ class GuideTests(FollowRig):
         self.assertEqual(self.show(OPEN, frame=moved_to(up=.14), seconds=1.5), "done")
         self.assertEqual(self.guide.stats["successes"], 1)
         self.assertGreaterEqual(self.guide.stats["best_hold"], HOLD_S)
-        self.assertEqual((self.show(OPEN, seconds=5), self.arm.state), ("reset", "WAIT"))      # once is enough
+        self.assertEqual((self.show(OPEN, seconds=5), self.arm.state), ("next", "WAIT"))       # once is enough
         self.show(OPEN, seconds=5)
         self.assertEqual(self.arm.state, "WAIT")
         self.assertIn("done", [e["step"] for e in self.log if e.get("kind") == "guide"])
@@ -191,9 +191,7 @@ class GuideTests(FollowRig):
     def to_rounds(self):
         self.start()
         self.key("t")
-        self.assertEqual((self.show(OPEN), self.arm.state), ("reset", "WAIT"))
-        self.key("p")
-        self.assertEqual((self.show(OPEN), self.arm.state), ("next", "WAIT"))
+        self.assertEqual((self.show(OPEN), self.arm.state), ("next", "WAIT"))       # the sponge lies there already
 
     def test_three_rounds_that_count(self):
         self.to_rounds()
@@ -228,11 +226,25 @@ class GuideTests(FollowRig):
         self.start()
         self.show(OPEN, seconds=ROUND_S - 2)
         self.assertEqual(self.guide.step, "go")
-        self.assertEqual((self.show(OPEN, seconds=4), self.arm.state), ("judge", "WAIT"))
-        self.assertEqual((self.show(V, seconds=4), self.arm.state), ("judge", "WAIT"))    # first the result
+        self.assertEqual((self.show(OPEN, seconds=3), self.arm.state), ("judge", "WAIT"))
+        self.assertEqual((self.show(V, seconds=2), self.arm.state), ("judge", "WAIT"))    # first the result
         self.key("0")
         self.assertAlmostEqual(self.trials()[0]["seconds"], ROUND_S, delta=.11)      # one frame
         self.assertTrue(self.trials()[0]["timeout"])
+
+    def test_nobody_has_to_press_a_key_when_the_time_is_up(self):
+        self.to_rounds()
+        self.start()
+        self.show(OPEN, seconds=ROUND_S + JUDGE_S + 1)
+        self.assertEqual((self.guide.step, self.guide.results), ("result", [0]))
+        self.key("1")                                                               # it was lifted after all
+        self.assertEqual(self.guide.results, [1])
+        self.assertTrue(self.trials()[-1]["corrected"])
+        self.assertEqual((self.show(OPEN, seconds=5), self.arm.state), ("reset", "WAIT"))
+        self.key("p")
+        self.start()
+        self.key("2")
+        self.assertEqual(self.guide.results, [1, 2])
 
     def test_loss_and_stop_in_a_round(self):
         self.to_rounds()
