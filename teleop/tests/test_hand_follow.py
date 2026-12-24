@@ -221,10 +221,10 @@ class FollowTests(FollowRig):
 
     def test_turning_back_at_a_limit_works_at_once(self):
         r = self.rig()
-        r.run([moved_to(up=-.006 * min(i, 35)) for i in range(60)], dt=.05)      # 21 cm down: far too low
+        r.run([moved_to(up=-.003 * min(i, 30)) for i in range(60)], dt=.05)      # 9 cm down: 5 cm too low
         low = palm(r.state)[2]
-        r.run([moved_to(up=-.21 + .005 * i) for i in range(11)] + [moved_to(up=-.16)] * 10, dt=.05)
-        self.assertAlmostEqual(palm(r.state)[2] - low, .03, delta=.01)           # 5 cm up again
+        r.run([moved_to(up=-.09 + .005 * i) for i in range(17)] + [moved_to(up=-.01)] * 10, dt=.05)
+        self.assertGreater(palm(r.state)[2] - low, .03)                          # 8 cm up again
 
     def test_limits_near_and_far_do_not_cost_height(self):
         # 2026-12-24: each frame at such a limit took 2 mm of height, 7-11 cm in a run.
@@ -343,6 +343,40 @@ class SlowShoulderTests(FollowRig):
             step(moved_to(away=at[0], side=at[1], up=at[2]))
             self.assertGreaterEqual(r.m.height(r.state), CLEAR - .007, i)
             self.assertLessEqual(r.m.points(r.state)["palm"][0], REACH + .012, i)
+
+
+class HeightKeepsItsPlaceTests(FollowRig):
+    """2026-12-24 21:41: every push down at the table raised the zero, 23 cm in the end; no sponge was grasped."""
+    def test_grasping_again_and_again_is_always_at_the_same_height(self):
+        r = self.rig()
+        heights = []
+        for _ in range(8):
+            r.run([moved_to(up=-.12)] * 30, dt=.05)                # pressed well below what the arm can do
+            r.run([moved_to(up=.10)] * 30, dt=.05)
+            r.run([moved_to(up=-.05)] * 30, dt=.05)                # a grasp at the usual height
+            heights.append(palm(r.state)[2])
+            self.assertLessEqual(abs(r.c.follow.slip[2]), .03 + 1e-9)
+        self.assertLess(max(heights) - min(heights), .01)
+        self.assertLess(heights[-1], .125)
+
+    def test_after_pressing_down_the_arm_rises_soon(self):
+        r = self.rig()
+        r.run([moved_to(up=-.10)] * 60, dt=.05)
+        low = palm(r.state)[2]
+        r.run([moved_to(up=.05)] * 40, dt=.05)
+        self.assertGreater(palm(r.state)[2] - low, .05)
+
+
+class FlickerTests(FollowRig):
+    def test_a_hand_seen_on_and_off_does_not_let_the_arm_sink(self):
+        # Replay of 2026-12-24 19:48: at the table the arm lost its sag at each short loss and reached the board.
+        r = self.rig()
+        r.bus.send_pose.side_effect = lambda pose: r.state.update({m: v - (35 if m == 2 else 0) for m, v in pose.items()})
+        r.run([moved_to(up=-.12)] * 60, dt=.05)
+        self.assertGreater(r.m.height(r.state), CLEAR - .006)
+        for i in range(60):                                     # a little up and down, and gone in between
+            r.run([moved_to(up=-.05 + .02 * (i % 2))] * 2 + [{"human_arm": {}}], dt=.05)
+            self.assertGreater(r.m.height(r.state), .009, i)
 
 
 class HandPlaceTests(FollowRig):

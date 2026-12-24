@@ -47,6 +47,11 @@ REST_MIX = 0.5                    # weight of the newest place of a resting hand
 # noise of the camera ran ahead too, and the fingertips shook twice as much, 0.9 instead of 0.46 cm.
 SLIP = 0.10                       # at most this fast (robot m/s): a short wrong reading shifts little
 
+# The height keeps its place. Every push down at the table used to raise it for good: by 23 cm in the three rounds
+# of 2026-12-24 21:41, where the hand was down at the lap and 18 fists closed 3-4 cm above the sponge. Now it gives
+# way by SLIP_UP at most and comes back while the hand moves up or down, by this share of the way.
+SLIP_UP, SLIP_BACK = 0.05, 0.3
+
 
 def tilt(up):
     return TILT * max(0.0, min(1.0, (up - TILT_FROM) / (TILT_TO - TILT_FROM)))
@@ -189,7 +194,10 @@ class HandFollow:
         x, y, z = hand_at(turn or 0.0, now["shoulder"], now["elbow"])
         moved = tuple(self.scale * d for d in (x - x0, y - y0, z - z0))
         self._watch(moved, dt)
+        before = self.last[2]
         self.last = moved = self._steady(moved, dt)
+        back = SLIP_BACK * abs(moved[2] - before)
+        self.slip[2] -= max(-back, min(back, self.slip[2]))
         self.waiting = moved == (0.0, 0.0, 0.0) and self.slip == [0.0, 0.0, 0.0]
         if self.waiting:
             self.limited = []
@@ -211,6 +219,7 @@ class HandFollow:
                 gap[:2] = ahead - want[0], 0.0
             part = min(1.0, SLIP * dt / max(math.hypot(*gap), 1e-9))
             self.slip = [s + part * g for s, g in zip(self.slip, gap)]
+            self.slip[2] = max(-SLIP_UP, min(SLIP_UP, self.slip[2]))
         return {1: start[1] + round(sign * angle * 2048 / math.pi), **pose}
 
     def _place(self, want, pitch):

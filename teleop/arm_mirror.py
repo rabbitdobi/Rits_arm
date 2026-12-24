@@ -808,6 +808,11 @@ class MirrorControl:
         here = {m: self.goal[m] if abs(source[m] - self.goal[m]) <= HOLD_SLACK_COUNTS
                 or (m == 2 and resting and 0 < self.goal[m] - source[m] <= self.stall_counts) else source[m]
                 for m in self.goal}
+        if self.model is not None and here[2] == source[2] < self.goal[2]:
+            # Raised a moment ago: it stops here, but with the push that carries the arm. Without it the arm sank by
+            # its sag each time: near the table, with the hand seen on and off, down to the board (replay of
+            # 2026-12-24 19:48 and 20:46).
+            here[2] = min(self.goal[2], source[2] + min(self.sag, self.stall_counts))
         # A stop never moves a motor: one already under the board line is held where it is
         # (not pushed further), rather than pulled back up to the line.
         here = {m: max(self.limits[m][0], min(self.limits[m][1], v)) for m, v in here.items()}
