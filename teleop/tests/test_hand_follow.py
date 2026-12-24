@@ -124,6 +124,18 @@ class FollowTests(FollowRig):
         r.run([moved_to(up=-.21 + .005 * i) for i in range(11)] + [moved_to(up=-.16)] * 10, dt=.05)
         self.assertAlmostEqual(palm(r.state)[2] - low, .03, delta=.01)           # 5 cm up again
 
+    def test_limits_near_and_far_do_not_cost_height(self):
+        # 2026-12-24: each frame at such a limit took 2 mm of height, 7-11 cm in a run.
+        r = self.rig()
+        r.run([moved_to(up=.01 * min(i, 12)) for i in range(40)], dt=.05)
+        high, seen = palm(r.state)[2], set()
+        for i in range(241):
+            r.run([moved_to(up=.12, away=.09 * math.sin(i * math.pi / 20))], dt=.05)
+            seen |= set(r.c.edge)
+        r.run([moved_to(up=.12)] * 20, dt=.05)
+        self.assertIn("reach", seen)
+        self.assertGreater(palm(r.state)[2], high - .015)
+
     def test_a_short_wrong_reading_shifts_the_arm_little(self):
         r = self.rig()
         r.run([moved_to(up=-.21)] * 5 + [moved_to()] * 40, dt=.05)

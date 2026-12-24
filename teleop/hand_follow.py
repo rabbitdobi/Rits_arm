@@ -134,10 +134,14 @@ class HandFollow:
             name for name, room in self.model.margins({1: 0, **free}).items() if room < INSIDE]
         # Height first: a raised hand also comes nearer to the shoulder, and keeping that distance would
         # hold the palm at 17 cm. At every height the middle distance is allowed.
-        up = self._towards(up, MIDDLE[1], lambda v: self._ok(MIDDLE[0], v, pitch))
+        wanted = up
+        up = self._towards(wanted, MIDDLE[1], lambda v: self._ok(MIDDLE[0], v, pitch))
         if up is None:
             return None
-        # Off the edge by more than a motor count, or rounding would block some distances there.
-        up += max(-0.002, min(0.002, MIDDLE[1] - up))
+        if up != wanted:
+            # Off the edge by more than a motor count, or rounding would block some distances there.
+            # Only at a height limit: SLIP would add it up in every frame at any other limit
+            # (2026-12-24: a raised hand lost 7-11 cm of height in a run).
+            up += max(-0.002, min(0.002, MIDDLE[1] - up))
         out = self._towards(out, MIDDLE[0], lambda v: self._ok(v, up, pitch))
         return None if out is None else self._ok(out, up, pitch)
