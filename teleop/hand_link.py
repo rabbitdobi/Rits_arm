@@ -26,6 +26,7 @@ GRIP_ON, GRIP_OFF = 70, 90  # finger values: 3 of the 4 fingers below ON = grip,
 THUMB_FREE = 30          # the thumb may differ this much from the two middle fingers, half closed; less towards
 THUMB_CLOSED, THUMB_OPEN = 70, 120   # ... these finger values: with a fist it closes, with an open hand it opens
 MAX_STEP_SECONDS = .10   # never spend more than two ticks of motion on one packet
+PLACES_APART = 30        # the two positions of --twist-wrist, inside the stops
 WRIST_FILE = Path(__file__).resolve().parent / "calibration" / "hand_wrist.json"
 DEFAULT_WRIST = dict(palm=45, back=135, neutral=90)  # safe until measured
 
@@ -54,7 +55,7 @@ def _slew(last, target, step):
 
 class HandLink:
     def __init__(self, port, wrist=True, wrist_sign=1, wrist_gain=1.0, log=None, wrist_cal=None,
-                 timed_slew=False, wrist_fixed=None, steady=True):
+                 timed_slew=False, wrist_fixed=None, steady=True, wrist_side=None):
         if wrist_sign not in (1, -1):
             raise ValueError("wrist sign must be 1 or -1")
         if not (math.isfinite(wrist_gain) and 0 < wrist_gain <= 3):
@@ -78,6 +79,14 @@ class HandLink:
         self.wrist_fixed = None if wrist_fixed is None else _clamp(wrist_fixed, self.wrist_lo, self.wrist_hi)
         if self.wrist_fixed is not None:
             self.wrist_value = self.wrist_fixed   # power it where it stays, without a trip to the middle
+        # With a second position a clear twist of the forearm changes between the two.
+        self.places = self.twist = None
+        if self.wrist_fixed is not None and wrist_side is not None:
+            from twist import Twist
+            self.places = self.wrist_fixed, _clamp(wrist_side, self.wrist_lo, self.wrist_hi)
+            if abs(self.places[0] - self.places[1]) < PLACES_APART:
+                raise ValueError(f"the two wrist positions {self.places} are too close: choose another --fix-wrist")
+            self.twist = Twist()
         self.wrist_seen = None     # last believed wrist target
         self.jump_since = self.jump_to = None
         self.gripping = False
@@ -133,6 +142,19 @@ class HandLink:
             self.wrist_samples.clear()
         self.jump_since, self.wrist_seen = None, target
         return True
+
+    def _holding(self):
+        return self.gripping or sum(v < GRIP_OFF for v in self.fingers[1:]) >= 3
+
+    def _change_place(self, frame, wrist, digits, now):
+        """Turn to the other resting position after a clear twist; never with something in the hand."""
+        from twist import arm_points
+        twist = wrist.get("twist_rad") if wrist.get("valid") else None
+        good = isinstance(twist, (int, float)) and math.isfinite(twist)
+        turn = self.twist.update(math.degrees(twist) if good else None, now, arm_points(frame.get("human_arm")),
+                                 hold=self._holding() or (digits is not None and sum(v < GRIP_ON for v in digits[1:]) >= 3))
+        if turn:
+            self.wrist_fixed = self.places[turn * self.sign > 0]
 
     def _grip(self, digits):
         """Digits with the thumb kept near the two middle fingers.
@@ -198,7 +220,11 @@ class HandLink:
 
         if paused:
             self.status = "HAND HOLD | arm not LIVE"
+            if self.twist is not None:
+                self.twist.reset()
             return None
+        if self.twist is not None and fresh:
+            self._change_place(frame, wrist, digits if ok else None, now)
         fixed = self.wrist and self.wrist_fixed is not None
         if fixed:  # needs no hand in view, but sends only until the wrist is there
             wrist_target = self.wrist_fixed if ok or not self.sent or self.wrist_value != self.wrist_fixed else None
@@ -219,10 +245,12 @@ class HandLink:
         values = list(self.fingers)
         hold = None
         if self.wrist:
-            if fixed:
+            if fixed and self.places is not None and self._holding() and self.wrist_value != self.wrist_fixed:
+                hold = "grip"      # taken hold of something on the way: stay, until a new twist
+                self.wrist_fixed = self.wrist_value
+            elif fixed:
                 hold = "fixed"
-            elif wrist_target is not None and self.steady and (
-                    self.gripping or sum(v < GRIP_OFF for v in self.fingers[1:]) >= 3):
+            elif wrist_target is not None and self.steady and self._holding():
                 hold = "grip"      # never turn a held object, nor before the robot has let go
             elif wrist_target is not None and not self._believe(wrist_target, now):
                 hold = "jump"
@@ -269,6 +297,8 @@ class HandLink:
                 wrist_text = f" | wrist {self.wrist_value} hold ({wrist.get('reason', '?')})"
             else:
                 wrist_text = f" | wrist {self.wrist_value}" + (f" ({hold})" if hold else "")
+                if self.places is not None:
+                    wrist_text = " | wrist: " + dict(zip(self.places, ("PALM DOWN", "SIDE"))).get(self.wrist_fixed, "HELD")
         self.status = ("HAND LOW, raise your arm " if low else "HAND LIVE ") + finger_text + wrist_text
         return packet
 
@@ -306,6 +336,11 @@ class MirrorWithHand:
     def _turn(self, step):
         """Turn the fixed wrist. It moves there at its usual speed, and only while LIVE."""
         hand = self.hand
+        if hand.places is not None:           # K: side, J: palm down, as if the forearm had twisted
+            if not hand._holding():
+                hand.wrist_fixed = hand.places[step > 0]
+                hand.twist.reset()
+            return
         value = _clamp(hand.wrist_fixed + step, hand.wrist_lo, hand.wrist_hi)
         if value == hand.wrist_fixed:
             return

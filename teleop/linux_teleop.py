@@ -293,6 +293,9 @@ def arguments():
                         help="Scale the hand's per-packet step by the real time between packets (up to "
                              "two steps), so the fingers keep ~320 units/s when the camera loop runs "
                              "slower than 20 Hz (default on; --no-timed-hand = fixed 16 per packet)")
+    mirror.add_argument("--twist-wrist", type=int, nargs="?", const=90, metavar="VALUE",
+                        help="With --fix-wrist: a clear twist of your resting forearm turns the hand to VALUE "
+                             "(default 90, sideways) and back; K and J do the same")
     mirror.add_argument("--wrist-sign", type=int, choices=(1, -1), default=1,
                         help="-1 swaps which wrist stop the robot uses for 'palm to camera'")
     mirror.add_argument("--wrist-gain", type=float, default=1.0,
@@ -374,6 +377,9 @@ def arguments():
             parser.error("--fix-wrist needs --hand-port and cannot be combined with --no-wrist")
         if not -1 <= args.fix_wrist <= 180:
             parser.error("--fix-wrist takes a value from 0 to 180")
+    if args.command == "mirror" and args.twist_wrist is not None:
+        if args.fix_wrist is None or not 0 <= args.twist_wrist <= 180:
+            parser.error("--twist-wrist takes a value from 0 to 180 and needs --fix-wrist")
     return args
 
 
@@ -546,13 +552,19 @@ def run_mirror(bus, limits, args, stack):
     hand_port = None
     if args.hand_port:
         import serial
-        from hand_link import HandLink, MirrorWithHand, load_wrist
+        from hand_link import PLACES_APART, HandLink, MirrorWithHand, load_wrist
 
         wrist_cal, measured = load_wrist()
         wrist_on = not args.no_wrist and measured
         if args.fix_wrist is not None and not measured:
             raise DemoError("--fix-wrist needs the wrist stops: run ./demo.sh wrist-limits first")
         wrist_fixed = wrist_cal["neutral"] if args.fix_wrist == -1 else args.fix_wrist
+        if args.twist_wrist is not None:         # before anything moves
+            low, high = sorted((wrist_cal["palm"], wrist_cal["back"]))
+            places = [max(low, min(high, v)) for v in (wrist_fixed, args.twist_wrist)]
+            if abs(places[0] - places[1]) < PLACES_APART:
+                raise DemoError(f"--twist-wrist: the hand's two positions {places} are too close together inside its "
+                                "stops. Check them with ./demo.sh wrist-limits, or use 2 in the menu")
         hand_port = stack.enter_context(serial.Serial(args.hand_port, 115200, timeout=0,
                                                       write_timeout=.15, exclusive=True))
         time.sleep(2)  # Opening the port resets the Uno: fingers open, wrist centred.
@@ -648,7 +660,7 @@ def run_mirror(bus, limits, args, stack):
                                    hand=None if not args.hand_port else dict(
                                        port=args.hand_port, wrist=wrist_on, wrist_cal=wrist_cal, timed_slew=args.timed_hand,
                                        wrist_sign=args.wrist_sign, wrist_gain=args.wrist_gain,
-                                       hand_roi=not args.no_hand_roi, steady=True, wrist_fixed=wrist_fixed,
+                                       hand_roi=not args.no_hand_roi, steady=True, wrist_fixed=wrist_fixed, wrist_side=args.twist_wrist,
                                        wrist_ref="camera" if args.camera_wrist else "elbow"))) + "\n")
     print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
           f"mirroring starts by itself. Log: {log_path}")
@@ -717,6 +729,7 @@ def run_mirror(bus, limits, args, stack):
                   else f"Hand wrist stops {wrist_cal}; initial command starts near neutral {wrist_cal['neutral']}.")
         hand = HandLink(hand_port, wrist=wrist_on, wrist_sign=args.wrist_sign, timed_slew=args.timed_hand,
                         wrist_gain=args.wrist_gain, wrist_cal=wrist_cal, wrist_fixed=wrist_fixed,
+                        wrist_side=args.twist_wrist,
                         log=lambda entry: hand_log.write(json.dumps(entry, default=str) + "\n"))
         # J and K turn the fixed wrist; the menu starts with that angle the next time.
         from menu import save_wrist

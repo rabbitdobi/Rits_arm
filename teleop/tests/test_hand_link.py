@@ -163,6 +163,84 @@ class HandLinkTest(unittest.TestCase):
         HandLink(port, wrist_cal=CAL, wrist_fixed=95).update(frame(1, None), 0)
         self.assertEqual(port.written, ["180,180,180,180,180,95\n"])  # powers the servo at once
 
+    def twisting(self, plan, digits=(150,) * 5, link=None):
+        """plan: (palm degrees, forearm swing in degrees) per frame of 70 ms. Returns the link."""
+        link = link or HandLink(FakePort(), wrist_cal=dict(palm=0, back=180, neutral=90), wrist_fixed=10,
+                                wrist_side=90, timed_slew=True)
+        for deg, swing in plan:
+            self.clock = getattr(self, "clock", 0) + .07
+            a = math.radians(swing)
+            points = {"Right_Shoulder": (0, 0, 1.3), "Right_Elbow": (.28, 0, 1.3),
+                      "Right_Wrist": (.28 + .25 * math.sin(a), -.25 * math.cos(a), 1.3)}
+            f = frame(self.clock * 1000, digits, deg)
+            f["human_arm"] = dict(points={k: dict(zip(("X_m", "Y_m", "Z_m"), v), valid=True) for k, v in points.items()})
+            link.update(f, self.clock)
+        return link
+
+    def test_a_twist_of_the_resting_arm_turns_the_hand_and_back(self):
+        turn = [(min(80, 12 * i), 0) for i in range(20)]
+        link = self.twisting([(0, 0)] * 15 + turn)
+        self.assertEqual((link.wrist_fixed, link.wrist_value), (90, 90))
+        self.assertIn("SIDE", link.status)
+        self.twisting([(80, 0)] * 10 + [(max(0, 80 - 12 * i), 0) for i in range(20)], link=link)
+        self.assertEqual((link.wrist_fixed, link.wrist_value), (10, 10))
+
+    def test_no_turn_while_the_arm_swings_or_holds_something_or_on_a_flip(self):
+        swing = [(min(80, 8 * i), min(60, 6 * i)) for i in range(30)]
+        self.assertEqual(self.twisting([(0, 0)] * 15 + swing).wrist_fixed, 10)
+        turn = [(min(80, 12 * i), 0) for i in range(20)]
+        self.assertEqual(self.twisting([(0, 0)] * 15 + turn, digits=(0,) * 5).wrist_fixed, 10)
+        self.assertEqual(self.twisting([(0, 0)] * 15 + [(170, 0)] * 30).wrist_fixed, 10)
+        self.assertEqual(self.twisting([(0, 0)] * 15 + [(85, 0)] * 30).wrist_fixed, 10)      # nothing in between
+        self.assertEqual(self.twisting([(0, 0)] * 15 + [(25 * (i % 2), 0) for i in range(40)]).wrist_fixed, 10)
+
+    def test_a_grip_stops_a_turn_that_has_begun(self):
+        link = self.twisting([(0, 0)] * 5)
+        link.wrist_fixed = 90
+        self.twisting([(0, 0)] * 3, link=link)
+        self.twisting([(0, 0)] * 8, digits=(0,) * 5, link=link)
+        held = link.wrist_value
+        self.assertTrue(10 < held < 90, held)
+        self.twisting([(0, 0)] * 30, digits=(0,) * 5, link=link)
+        self.twisting([(0, 0)] * 20, link=link)                         # let go: no turn left over
+        self.assertEqual(link.wrist_value, held)
+        self.twisting([(min(80, 12 * i), 0) for i in range(20)], link=link)
+        self.assertEqual(link.wrist_value, 90)
+
+    def test_wrong_evidence_from_a_review(self):
+        for plan in ([(0, 0), (25, 4)] + [(None, a) for a in (12, 21, 32, 21, 12)] + [(75, 4)] * 5,     # swing unseen
+                     [(0, 0), (25, 0), (70, 0)] + [(None, 0)] * 5 + [(70, 0)],                         # no dwell
+                     [(0, 0), (25, 0)] + [(None, 0)] * 12 + [(85, 0)] * 10,                             # a gap
+                     [(0, 0)] * 10 + [(25, 0), (0, 0), (170, 0)] + [(85, 0)] * 10):                    # old way there
+            self.assertEqual(self.twisting(plan).wrist_fixed, 10, plan)
+
+    def test_a_missed_turn_does_not_block_the_next(self):
+        link = self.twisting([(0, 0)] * 10 + [(80, 0)] * 30)            # jumped there: not believed
+        self.assertEqual(link.wrist_fixed, 10)
+        self.twisting([(a, 0) for a in (95, 110, 125, 140)] + [(155, 0)] * 15, link=link)
+        self.assertEqual(link.wrist_fixed, 90)
+
+    def test_incomplete_landmarks_do_not_stop_the_hand(self):
+        link = self.twisting([(0, 0)])
+        good = dict(x=0., y=0., z=0., visibility=.9)
+        for bad in (None, dict(x=0., y=0., visibility=.9), dict(good, visibility=None), dict(good, x=float("nan"))):
+            self.clock += .07
+            f = frame(self.clock * 1000, (150,) * 5, 5)
+            f["human_arm"] = dict(points={}, world_points={"Right_Shoulder": good, "Right_Elbow": good, "Right_Wrist": bad})
+            self.assertIsNotNone(link.update(f, self.clock))
+
+    def test_two_places_must_differ(self):
+        with self.assertRaises(ValueError):
+            HandLink(FakePort(), wrist_cal=CAL, wrist_fixed=90, wrist_side=90)
+
+    def test_keys_change_the_place_without_a_twist(self):
+        link = self.twisting([(0, 0)] * 5)
+        both = MirrorWithHand(SimpleNamespace(frame=lambda *a: None, state="LIVE", tracking="LIVE"), link)
+        both._turn(10)
+        self.assertEqual(link.wrist_fixed, 90)
+        both._turn(-10)
+        self.assertEqual(link.wrist_fixed, 10)
+
     def test_no_wrist_sends_five(self):
         port = FakePort()
         HandLink(port, wrist=False).update(frame(1, twist_deg=30), 0)

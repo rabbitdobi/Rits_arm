@@ -43,7 +43,7 @@ class MenuTests(unittest.TestCase):
         ran, _ = self.use(["2", "w", "180", "2", "3", "w", "abc", "q"], [state()])
         self.assertEqual(ran, [("mirror-hand", "--auto-start", "--fix-wrist", "0"),
                                ("mirror-hand", "--auto-start", "--fix-wrist", "180"),
-                               ("mirror-hand", "--auto-start")])
+                               ("mirror-hand", "--auto-start", "--fix-wrist", "10", "--twist-wrist", "90")])
         self.assertEqual(self.saved, 180)
 
     def test_error_and_lock_are_cleared_before_a_start(self):
@@ -63,7 +63,7 @@ class MenuTests(unittest.TestCase):
         self.assertEqual([r[0] for r in ran], ["release", "go-pose"])
 
     def test_mirroring_chosen_while_holding(self):
-        for code, options in ((12, ("--fix-wrist", "0")), (13, ())):
+        for code, options in ((12, ("--fix-wrist", "0")), (13, ("--fix-wrist", "10", "--twist-wrist", "90"))):
             ran = []
             with redirect_stdout(io.StringIO()), patch.object(menu.cable_limits, "load", return_value=CABLE):
                 m = menu.Menu("p", lambda _: "1", lambda *a: ran.append(a) or (code if a[0] == "go-pose" else 0),

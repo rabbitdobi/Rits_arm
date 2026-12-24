@@ -33,7 +33,7 @@ cd ~/Rits_arm_linux && git pull --ff-only && cd teleop && chmod +x demo.sh
 | `./demo.sh teach` | Record the neutral pose and six 20 mm offsets to `calibration/bench_<time>.json` |
 | `./demo.sh arm` | Live arm mapping with the newest calibration |
 | `./demo.sh mirror` | Copy your right arm's joint angles to the robot; no teaching (see below) |
-| `./demo.sh mirror-hand` | Mirror plus the Arduino hand on the arm: fingers and wrist rotation follow your right hand |
+| `./demo.sh mirror-hand` | Mirror plus the Arduino hand on the arm: fingers and wrist rotation follow your right hand (`--fix-wrist 10 --twist-wrist`: the hand turns only on a clear twist) |
 | `./demo.sh wrist-limits` | Find and save the hand's wrist-rotation stops (once, before `mirror-hand`) |
 | `./demo.sh hand` | Arduino five fingers only |
 | `./demo.sh both` | Arm and hand together |
@@ -91,6 +91,8 @@ The lengths and heights are measured with `./demo.sh measure-model` (`m` in the 
 **The arm in 3D.** With the arm over the top the live window has a third part, ROBOT: the arm at its motor readings, over the table. The blue line is the goal, the curve on the table is how far out the palm may be, and the upright line shows the lowest point; its colour turns gold within 1 cm of the limit and red beyond it. After a stop it shows the last reading. The base's direction is counted from the start pose. The hand (Hiwonder uHand UNO) is drawn as the Arduino was last told: fingers and wrist servo.
 
 **Turning the hand while mirroring.** With the fixed wrist (menu `2`), J and K turn the hand by 10° each way while LIVE; the angle is kept for the next start. Close to the table it may wait until you raise your arm.
+
+**Turning the hand by a twist (menu `3`).** The robot's hand has two positions: palm down (10, for a sponge) and sideways (90, for a bottle). Hold your arm still and turn your forearm clearly, about a quarter turn: after 0.6-0.9 s the hand turns to the side; turn back the same way and it goes palm down again. Turning while the arm moves does nothing, because every reaching or lifting arm turns by itself. The hand never turns while it holds something; closing it on the way stops the turn (`HELD`), and a new twist after letting go finishes it. K (side) and J (palm down) do the same from the keyboard. In 13 minutes of recorded work without a wish to turn it turned once by mistake, and 9 of 10 simulated quarter turns were recognised; not yet measured on the real hand. The older way, the hand copying the angle of your palm all the time, is still there without `--fix-wrist`: `./demo.sh mirror-hand --auto-start`.
 
 **The hand in the limits.** Bent fingers and the hand's turn count too (`hand_shape.py`, sizes estimated from photos, about 1 cm). With the palm down a half-closed hand reaches about 2 cm lower than an open one, so the fingers stop closing close to the table and the panel says `HAND LOW, raise your arm`; opening is never refused. With the palm sideways the hand closes at any height. Wrist servo value 90 is taken as sideways, 0 and 180 both as palm down. Check once that the hand in the 3D view is turned like the real one: if 90 is not sideways, the limits are wrong for the hand.
 

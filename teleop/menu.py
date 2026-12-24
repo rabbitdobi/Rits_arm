@@ -19,13 +19,14 @@ from xm430_arm_demo import (ERROR_BITS, HARDWARE_ERROR, JOINTS, PRESENT_POSITION
                             ArmBus, DemoError)
 
 HERE = Path(__file__).resolve().parent
+PALM_DOWN, SIDE = "10", "90"             # the two positions of 3, whatever 2 was last turned to
 SETTINGS = HERE / "calibration" / "menu.json"
 LOW_VOLTS, WEAK_VOLTS = 11.0, 11.6      # below the first, mirroring refuses to start
 LOW_VOLTS_HELD = 10.6                    # the same with the arm locked: it already draws current
 KEYS = """
   1  go to the start pose        THE ARM MOVES BY ITSELF
   2  mirror, wrist fixed at {wrist:<3}  THE ARM MOVES BY ITSELF, then follows you (cup)
-  3  mirror, wrist follows       the same, wrist turns with your hand (bottle)
+  3  mirror, twist to turn       the same; rest your arm and twist it: hand sideways (bottle), or back
   4  set a pose by hand          lock joint by joint; s saves a new start pose
   c  calibrate                   after mounting: side, base range, start pose
   m  measure the arm model       use the lab's measurement, or touch the table 8 times
@@ -186,7 +187,7 @@ class Menu:
         print(KEYS.format(wrist=self.wrist))
         key = self.ask("> ").strip().lower()
         moves = {"1": ("go-pose",), "2": ("mirror-hand", "--auto-start", "--fix-wrist", str(self.wrist)),
-                 "3": ("mirror-hand", "--auto-start"), "4": ("lock-pose",), "c": ("calibrate",),
+                 "3": ("mirror-hand", "--auto-start", "--fix-wrist", PALM_DOWN, "--twist-wrist", SIDE), "4": ("lock-pose",), "c": ("calibrate",),
                  "m": ("measure-model",)}
         steps = {"r": "release", "b": "reboot-motors", "u": "upload"}
         if key == "t":

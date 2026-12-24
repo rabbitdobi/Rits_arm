@@ -580,5 +580,7 @@ def render_mirror(
         for x, key in ((1200, "J"), (1238, "K")):
             cv2.rectangle(whole, (x, 561), (x + 31, 591), LINE, -1)
             label(whole, key, x + 9, 583, 0.56)
-        label(whole, f"Turn hand ({live.wrist_fixed})", 1283, 583, 0.54)
+        places = getattr(getattr(live, "hand", None), "places", None)
+        label(whole, f"Turn hand ({live.wrist_fixed})" if places is None else
+              "Palm down / side: rest and twist", 1283, 583, 0.54)
     return whole

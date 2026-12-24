@@ -131,7 +131,7 @@ def run(bus, limits, order=tuple(JOINTS), key=typed, path=None, clock=time.monot
     to mirroring. Only r loosens the arm; Enter never does once all joints are locked."""
     path = path or arm_side.own(PATH)
     menu = bool(os.environ.get("ARM_MENU")) if menu is None else menu
-    choices = ("  2 Enter   start mirroring, wrist fixed      3 Enter   start mirroring, wrist follows\n" if menu else "") + (
+    choices = ("  2 Enter   start mirroring, wrist fixed      3 Enter   start mirroring, twist to turn\n" if menu else "") + (
         "  s Enter   save this as the start pose        b Enter   correct the last joint\n"
         "  r Enter   loosen the arm                     q Enter   leave, the arm stays locked")
     if goals is None and any(bus.read(m, TORQUE_ENABLE) for m in JOINTS):
