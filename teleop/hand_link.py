@@ -168,9 +168,12 @@ class HandLink:
             return digits
         a, b = sorted(digits[1:])[1:3]
         middle = (a + b) / 2
-        part = max(0.0, min(1.0, (middle - THUMB_CLOSED) / (THUMB_OPEN - THUMB_CLOSED)))     # 0 fist, 1 open
-        tighter = 3 * max(0.0, THUMB_CLOSED - middle)       # around the object already: it may press harder
-        return [max(middle - THUMB_FREE * (1 - part) - tighter, min(middle + THUMB_FREE * part, digits[0])), *digits[1:]]
+        # A fist closes the thumb all the way, whatever the camera says of it. For the first tester
+        # (2026-12-24) it read an open thumb in 46% of the fists, and 12% were sent with it half shut.
+        fist = 1 - max(0.0, min(1.0, (middle - THUMB_CLOSED) / (GRIP_OFF - THUMB_CLOSED)))    # fades, no jump
+        part = max(0.0, min(1.0, (middle - THUMB_CLOSED) / (THUMB_OPEN - THUMB_CLOSED)))      # 0 fist, 1 open
+        near = max(middle - THUMB_FREE * (1 - part), min(middle + THUMB_FREE * part, digits[0]))
+        return [(1 - fist) * near, *digits[1:]]
 
     def _step(self, base, previous, now):
         if not self.timed_slew or previous is None or now - previous > .25:

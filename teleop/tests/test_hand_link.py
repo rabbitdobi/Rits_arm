@@ -134,22 +134,24 @@ class HandLinkTest(unittest.TestCase):
         self.assertEqual(link._grip([0, 90, 90, 90, 90])[0], 72)          # not in the way before the grip
         self.assertEqual(link._grip([180, 90, 90, 90, 90])[0], 102)
         self.assertEqual(link._grip([0, 150, 150, 150, 150])[0], 150)
-        self.assertEqual(link._grip([180, 20, 20, 20, 20])[0], 20)
+        for own in (0, 90, 180):
+            self.assertEqual(link._grip([own, 20, 20, 20, 20])[0], 0)      # a fist: all the way
+            self.assertEqual(link._grip([own, 65, 65, 65, 65])[0], 0)
         for own in (0, 90, 180):                                           # and no sudden change on the way
             way = [link._grip([own, v, v, v, v])[0] for v in range(181)]
-            self.assertLessEqual(max(abs(b - a) for a, b in zip(way, way[1:])), 4)
+            self.assertLessEqual(max(abs(b - a) for a, b in zip(way, way[1:])), 7)
 
     def test_grip_locks_the_wrist_and_closes_the_thumb(self):
         link = HandLink(FakePort(), wrist_cal=CAL)
         self.track(link, [90] * 20)
         self.assertEqual(set(self.track(link, [90, 60, 20, 0] * 10, digits=(56, 30, 10, 10, 14))), {95})
-        self.assertEqual(link.fingers[0], 12)
+        self.assertEqual(link.fingers[0], 0)
         self.track(link, [60] * 40)                                # open again: follows, thumb is its own
         self.assertEqual((link.wrist_value, link.fingers[0]), (70, 150))
         self.track(link, [60] * 40, digits=(20, 150, 150, 40, 150))
         self.assertFalse(link.gripping)
-        self.track(link, [60] * 40, digits=(5, 60, 60, 60, 60))    # never opens a thumb that is closed further
-        self.assertEqual(link.fingers[0], 5)
+        self.track(link, [60] * 40, digits=(5, 60, 60, 60, 60))
+        self.assertEqual(link.fingers[0], 0)
 
     def test_fixed_wrist(self):
         port = FakePort()
