@@ -35,6 +35,7 @@ CLEAR = 0.02                         # everything stays this far above the table
 # fingers need less: this is for a loaded arm that hangs a little lower than its goal.
 FINGER_CLEAR = 0.015
 FIST = (0,) * 5
+FIST_SPARE = 0.005                   # the arm stops this much higher still: the most sagging arm then keeps FINGER_CLEAR
 REACH = 0.36                         # palm from the base axis. At 0.41-0.43 the shoulder could not lift (1.0 A,
                                      # 2026-12-23 16:16); at 0.33-0.36 it lifts with 0.65-0.8 A (2026-12-24).
                                      # 0.33 until then: the hand asked for 24 cm of way out and in and got 9
@@ -66,7 +67,8 @@ class ArmModel:
         table. Without values: open and palm down, as it was when the table was touched."""
         self.fingers, self.wrist_turn = None if fingers is None else tuple(fingers), wrist
         self.palm_down = hand_shape.palm_down(wrist)
-        self.low_points = [] if fingers is None else hand_shape.low_points(FIST, wrist, self.hand)
+        self.low_points = [] if fingers is None else [
+            (x, n + FIST_SPARE) for x, n in hand_shape.low_points(FIST, wrist, self.hand)]
 
     def hand_fits(self, poses, fingers, wrist):
         """True if the hand may take this shape at all these arm poses: clear of the table, or at

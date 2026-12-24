@@ -13,7 +13,7 @@ import linux_teleop
 from arm_mirror import AngleFilter, MirrorControl
 from arm_model import BENCH, CLEAR, GOOD_START, REACH, TURN, ArmModel
 from hand_link import HandLink, MirrorWithHand
-from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, SCALE, HandFollow, hand_at, tilt
+from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, ROPE_M, SCALE, HandFollow, hand_at, tilt
 from test_arm_mirror import IdentityElbow, Rig, hide_wrist, world
 
 START = {1: 1450, **GOOD_START}
@@ -164,6 +164,27 @@ class LeadTests(unittest.TestCase):
         plain.holding = True
         self.assertEqual(self.go(plain, noise), self.go(leading, noise))
 
+    def test_a_resting_hand_gives_a_resting_arm(self):
+        # As measured on 2026-12-24: the resting hand reads about 1 cm (1 deg) to and fro.
+        rng = random.Random(4)
+        follow = HandFollow(model())
+        self.go(follow, [-20 + 2 * i for i in range(6)] + [-10] * 10)
+        noise = [rng.gauss(0, 1) for _ in range(202)]
+        poses = self.go(follow, [-10 + .4 * sum(noise[i:i + 3]) for i in range(200)])
+        ups = [palm(p)[2] for p in poses]
+        hand = [SCALE * hand_at(0, -10 + .4 * sum(noise[i:i + 3]), 60)[2] for i in range(200)]
+        way = lambda v: sum(abs(b - a) for a, b in zip(v, v[1:]))
+        self.assertLess(way(ups), .35 * way(hand))
+        self.assertLess(max(ups) - min(ups), .75 * (max(hand) - min(hand)))
+
+    def test_slow_small_corrections_arrive(self):
+        follow = HandFollow(model())
+        self.go(follow, [-20 + 2 * i for i in range(6)])
+        before = palm(self.go(follow, [-10] * 20)[-1])[2]
+        after = palm(self.go(follow, [-10 - .2 * i for i in range(26)] + [-15] * 20)[-1])[2]      # 5 deg in 1.7 s
+        want = SCALE * (hand_at(0, -10, 60)[2] - hand_at(0, -15, 60)[2])
+        self.assertAlmostEqual(before - after, want, delta=ROPE_M + .001)
+
     def test_no_lead_from_before_a_pause(self):
         follow = HandFollow(model())
         self.go(follow, [-20 + 2.5 * i for i in range(8)])
@@ -313,7 +334,7 @@ class SlowShoulderTests(FollowRig):
         low = palm(r.state)[2]
         for i in range(30):
             step(moved_to(up=-.14 + .025 * min(i, 12)))
-            self.assertGreaterEqual(r.m.height(r.state), CLEAR - .006)
+            self.assertGreaterEqual(r.m.shaped([0] * 5, 90).height(r.state), CLEAR - .006)     # a fist here
         self.assertGreater(palm(r.state)[2] - low, .10)
 
     def test_a_flat_hand_pressed_down_can_still_make_a_fist(self):

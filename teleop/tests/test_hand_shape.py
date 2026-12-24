@@ -212,7 +212,7 @@ class HandGuardTests(unittest.TestCase):
         for i in range(1, 40):
             both.frame(dict(targets=dict(timestamp_ms=i * 60, wrist={}, fingers=dict(valid=True, targets_0_180=[60] * 5))),
                        ord("j") if i < 10 else 255, i * .06, i * .06)
-        self.assertGreaterEqual(arm.model.height(arm.goal), arm.model.clear - .0011)
+        self.assertGreaterEqual(shaped(link.fingers, link.wrist_value).height(arm.goal), arm.model.clear - .0011)
         self.assertGreater(link.wrist_value, 60)
 
     def test_without_a_model_nothing_changes(self):

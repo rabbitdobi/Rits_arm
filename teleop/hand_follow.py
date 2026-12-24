@@ -30,13 +30,20 @@ TILT_FREE = (0.16, 0.24)          # below this palm height no extra tilt (it gra
 TILT_STEP = math.radians(5)       # search for the least tilt in these steps, then between two of them
 WRIST_FOLD = 3000                 # ID 004: hand folded up from the forearm by 93 deg, set by hand on 2026-12-23
 START_COUNTS = 40                 # 3.5 deg: a start further off is first reached slowly
-DEADBAND_M = 0.004                # robot palm
+# A resting hand is measured about 1 cm to and fro (2026-12-24 19:26). Whether it really moves shows in how
+# far it gets in NET_S: noise turns back. At rest the palm hangs on the hand like on a rope: it stays while
+# the hand is within ROPE_M, then follows only by what goes beyond. (Before, passing 4 mm made it jump all
+# the way, again and again.) Between the two speeds this fades out.
+NET_S = 0.20
+REST_SPEED, MOVE_SPEED = 0.05, 0.15   # robot palm, m/s
+ROPE_M = 0.005                    # robot palm
+REST_MIX = 0.5                    # weight of the newest place of a resting hand
 # The motors follow their goals about 0.15 s late (2026-12-24 logs: 0.18 of the 0.26 s between hand and
 # palm). So the goal runs ahead of a moving hand by its speed times LEAD_S; a slow or still hand gets none,
 # or its noise would be made larger.
 LEAD_S = 0.15
 LEAD_MAX = 0.05                   # never further ahead than this (robot palm)
-LEAD_FROM, LEAD_FULL = 0.04, 0.12  # robot palm speeds, m/s: none below the first, all of it above the second
+LEAD_FROM, LEAD_FULL = 0.04, 0.12  # speeds over NET_S, m/s: none below the first, all of it above the second
 LEAD_MIX = 0.5                    # weight of the newest speed
 SLIP = 0.10                       # at most this fast (robot m/s): a short wrong reading shifts little
 
@@ -94,19 +101,40 @@ class HandFollow:
 
     def still(self):
         """The arm was stopped or the hand not seen: its speed is not known."""
-        self.before, self.speed = None, (0.0, 0.0, 0.0)
+        self.before, self.speed, self.calm = None, (0.0, 0.0, 0.0), None
+        self.path, self.time, self.net = [], 0.0, 0.0      # places of the last NET_S; the speed over them
 
-    def _lead(self, moved, dt):
-        """How far the goal runs ahead of the hand, to make up for the motors' delay."""
+    def _watch(self, moved, dt):
+        """Note the hand's place, its speed now (noisy) and over NET_S (sure)."""
         if self.before is not None:
             self.speed = tuple(v + LEAD_MIX * ((m - b) / max(dt, 0.02) - v)
                                for v, m, b in zip(self.speed, moved, self.before))
         self.before = moved
+        self.time += dt
+        self.path.append((self.time, moved))
+        while len(self.path) > 2 and self.path[1][0] <= self.time - NET_S:
+            self.path.pop(0)
+        self.net = math.dist(moved, self.path[0][1]) / max(self.time - self.path[0][0], NET_S)
+
+    def _lead(self):
+        """How far the goal runs ahead of the hand, to make up for the motors' delay."""
         size = math.hypot(*self.speed)
-        if self.holding or size <= LEAD_FROM:
+        if self.holding or self.net <= LEAD_FROM or not size:
             return 0.0, 0.0, 0.0
-        ahead = min(LEAD_S * min(1.0, (size - LEAD_FROM) / (LEAD_FULL - LEAD_FROM)), LEAD_MAX / size)
+        ahead = min(LEAD_S * min(1.0, (self.net - LEAD_FROM) / (LEAD_FULL - LEAD_FROM)), LEAD_MAX / size)
         return tuple(ahead * v for v in self.speed)
+
+    def _steady(self, moved, dt):
+        """The hand's place without the noise of a resting hand; unchanged while it moves."""
+        rest = 1 - max(0.0, min(1.0, (self.net - REST_SPEED) / (MOVE_SPEED - REST_SPEED)))
+        if self.calm is not None:
+            weight = arm_mirror.per_frame(1 - (1 - REST_MIX) * rest, dt)
+            moved = tuple(c + weight * (m - c) for c, m in zip(self.calm, moved))
+        self.calm = moved
+        rope, away = ROPE_M * rest, math.dist(moved, self.last)
+        if away <= rope:
+            return self.last
+        return tuple(l + (1 - rope / away) * (m - l) for l, m in zip(self.last, moved))
 
     def starts_well(self, start):
         """True if following from this pose begins with this pose, not with a move into the range or of the wrist."""
@@ -126,10 +154,9 @@ class HandFollow:
         turn = 0.0 if now["base"] is None or zero.get("base") is None else now["base"] - zero["base"]
         x, y, z = hand_at(turn, now["shoulder"], now["elbow"])
         moved = tuple(self.scale * d for d in (x - x0, y - y0, z - z0))
-        lead = self._lead(moved, dt)
-        if math.dist(moved, self.last) < DEADBAND_M:
-            moved = self.last                     # a still hand gives a still arm
-        self.last = moved
+        self._watch(moved, dt)
+        lead = self._lead()
+        self.last = moved = self._steady(moved, dt)
         self.waiting = moved == (0.0, 0.0, 0.0) and self.slip == [0.0, 0.0, 0.0]
         if self.waiting:
             self.limited = []
