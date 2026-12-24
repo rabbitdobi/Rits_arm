@@ -7,7 +7,10 @@ The practice and every round start with a V sign held for SIGN_S, so nobody reac
 surprised. Once started, the arm goes on by itself when it sees the operator again, and after S and G. In seven runs of 2026-12-24 (12 minutes) no such sign was seen by accident.
 After the last round, index and little finger up (rock) starts the party. It moves nothing.
 
-Practice leads through one grasp step by step. The rounds follow the experiment plan (2026-12-24): the sponge into
+Practice begins with an empty hand: up, to the side of the bowl, out, to the side of the sponge (FEEL; idea by
+Antigravity). The hand's directions are not those of the room: who wants to go to the bowl pushes the hand at the
+camera, and the arm only stretches. So left and out come one after the other, and that mistake is named. Meanwhile
+the palm stays above what stands on the table. Then practice leads through one grasp step by step. The rounds follow the experiment plan (2026-12-24): the sponge into
 the bowl within ROUND_S, no help on the way. The robot does not feel the sponge, so the person at the keyboard says
 how a round went: 2 in the bowl, 1 only lifted (5 cm for 3 s), 0 missed.
 As soon as a round is over, the last one too, the arm goes back to its start pose by itself and then opens its hand: a
@@ -39,6 +42,11 @@ UP, DOWN, APART = 110, 90, 50   # finger values: index and middle above UP, ring
 LOW, NOT_LOW = 0.135, 0.165     # robot palm: low enough to grasp; too high again
 LIFTED, HOLD_S = 0.05, 3.0      # this much higher for this long
 DONE_S = 4.0
+FEEL = ("feel_up", "feel_left", "feel_out", "feel_right")
+FEEL_UP, FEEL_LEFT, FEEL_OUT, FEEL_RIGHT = 0.21, 30.0, 0.335, 20.0     # palm height, base deg, palm out, base deg
+FEEL_WAY = 0.04                 # out by at least this much, or being out there already would do
+FEEL_KEEP, FEEL_CLEAR = 0.19, 0.17      # the palm is kept this high, once it was; without the second no way sideways
+FEEL_HOLD_S, FEEL_HINT_S, FEEL_MOST_S = 0.8, 5.0, 12.0  # done, with time to see it; say more; go on anyway
 ROUNDS = 3                      # from the experiment plan
 # 24 whole grasps of 2026-12-24 (open hand, grip, 5 cm up, open again): median 16 s, 90% within 35 s, longest 58 s.
 ROUND_S = 60.0
@@ -87,6 +95,7 @@ class Guide:
         self.page, self.role = "who", None       # role: "team" or "guest"
         self.typing, self.name = "", None
         self.practising = True
+        self.feel, self.near = 0, None           # which step of FEEL; nearest place of the palm in it
         self.results = []                        # 2 in the bowl, 1 lifted, 0 missed
         self.asking = None                       # since when a result is asked for again (key C)
         self.placed = False                      # the sponge is back and nobody reaches in (key P)
@@ -188,6 +197,7 @@ class Guide:
 
     def _rounds(self, now):
         """Practice is over: the arm waits for the sponge and the first V sign."""
+        self.arm.follow.least_up = 0.0
         self.practising, self.placed, self.note = False, True, None      # the sponge lies there already
         self.arm.pause("before the first round")
         self._back()
@@ -401,7 +411,46 @@ class Guide:
             self.arm.pause("time is up")
             self._back()
 
+    def _feel(self, now, dt):
+        """Which way of the hand moves the robot which way: tried with an empty hand."""
+        step = FEEL[self.feel]
+        if self.step != step:
+            self._go(step, now)
+            self.near = None
+        if self.arm.present is None:
+            return 0.0
+        out, up = self.arm.model.points(self.arm.present)["palm"]
+        base = self.arm.signs[1] * (self.arm.present[1] - self.arm.home[1]) * 360 / 4096       # + to the bowl
+        self.near = out if self.near is None else min(self.near, out)
+        # Never pushed up by this: it follows the hand up and stays there.
+        self.arm.follow.least_up = max(self.arm.follow.least_up, min(FEEL_KEEP, up - 0.005))
+        age, more = now - self.since, None
+        if step == "feel_up":
+            progress, more = (up - 0.14) / (FEEL_UP - 0.14), "A little higher"
+        elif step == "feel_left":
+            progress, more = base / FEEL_LEFT, "Further left, past your face"
+            if out > FEEL_OUT and base < FEEL_LEFT / 2 and age > 1.0:
+                self._hint("Go left, not to the camera", now)
+        elif step == "feel_out":
+            progress, more = min((out - self.near) / FEEL_WAY, 1 - (FEEL_OUT - out) / 0.10), "Closer to the camera"
+            if self.near > FEEL_OUT - FEEL_WAY:
+                more = "First pull your hand back"
+        else:
+            progress, more = -base / FEEL_RIGHT, "Further right, to the robot"
+        progress = max(0.0, min(1.0, progress))
+        self.held = self.held + dt if progress >= 1 else 0.0
+        if self.held >= FEEL_HOLD_S or (age > FEEL_MOST_S and up >= FEEL_CLEAR):
+            self.feel += 1
+            self.note = None
+            if self.feel == len(FEEL):
+                self.arm.follow.least_up = 0.0
+        elif age > FEEL_HINT_S and progress < 1 and (self.note is None or now - self.note_t > NOTE_S):
+            self._hint(more, now)
+        return progress
+
     def _practice(self, digits, now, dt):
+        if self.feel < len(FEEL):
+            return self._feel(now, dt)
         high = self._height()
         fist, let_go = self._grip(now)
         if self.step not in ("lower", "fist", "lift", "open", "done"):
@@ -463,6 +512,6 @@ class Guide:
             target=target, stats=dict(self.stats), fingers=None if digits is None else list(digits),
             message=self.note if self.practising and now - self.note_t < NOTE_S else None,
             page=self.page, name=self.typing, notes=NOTES,
-            moving=self.arm.state == "HOME", practising=self.practising, placed=self.placed, rounds=ROUNDS, results=list(self.results),
+            feel=self.feel, moving=self.arm.state == "HOME", practising=self.practising, placed=self.placed, rounds=ROUNDS, results=list(self.results),
             left=None if self.round is None else max(0.0, ROUND_S - ((self.round["end"] or now) - self.round["start"])),
             time=ROUND_S, asking=self.asking is not None, timeout=self.round is not None and self.round["timeout"], age=now - (self.round["start"] if self.step == "go" else self.since))

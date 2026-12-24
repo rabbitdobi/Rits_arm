@@ -49,6 +49,7 @@ ROPE_M = 0.005                    # robot palm
 REST_MIX = 0.5                    # weight of the newest place of a resting hand
 # No running ahead of a moving hand to make up for the motors' delay (tried 2026-12-24, 19:20 to 20:00): the
 # noise of the camera ran ahead too, and the fingertips shook twice as much, 0.9 instead of 0.46 cm.
+LEAST_DOWN = 0.08                 # m/s: a height that had to be kept (least_up) is given up this slowly
 RISE_OUT_M = 0.32                 # going home it rises this far out at most: at the limit of its reach it cannot
 SLIP = 0.10                       # at most this fast (robot m/s): a short wrong reading shifts little
 
@@ -237,6 +238,7 @@ class HandFollow:
         self.level = None             # the hand's pitch near the table; a new operator (R) keeps it
         self.limited = []             # limits that kept the palm from following the hand
         self.grasp = Grasp()
+        self.least_up = 0.0           # guide.py: the palm stays this high above the table
         self.reset()
 
     def reset(self):
@@ -244,6 +246,7 @@ class HandFollow:
         self.waiting = True           # the hand has not moved yet
         self.last, self.slip = (0.0, 0.0, 0.0), [0.0, 0.0, 0.0]   # slip: away, sideways, up
         self.grasp.reset()
+        self.least = self.least_up = 0.0
         self.still()
 
     def still(self):
@@ -316,6 +319,8 @@ class HandFollow:
         # shoulder turned the base for a place 5 cm from its axis while the palm was at 24 cm: five
         # times too far sideways.
         want = [d + s for d, s in zip((out + moved[0], moved[1], up + moved[2]), self.slip)]
+        self.least = max(self.least_up, self.least - LEAST_DOWN * dt)
+        want[2] = max(want[2], self.least)
         pitch = self._pitch(start)
         pose, angle, ahead = self._place(want, pitch)
         if pose is None:

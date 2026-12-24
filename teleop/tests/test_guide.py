@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 import linux_teleop
-from guide import HOLD_S, JUDGE_S, NAME_LETTERS, NOTICE, ROUND_S, Guide, is_rock, is_v
+from guide import FEEL, FEEL_KEEP, FEEL_MOST_S, HOLD_S, JUDGE_S, NAME_LETTERS, NOTICE, ROUND_S, Guide, is_rock, is_v
 from hand_link import HandLink, MirrorWithHand
 from test_arm_mirror import world
 import arm_side
@@ -156,7 +156,7 @@ class GuideTests(GuideRig):
         self.show(V, seconds=.5)
         self.assertTrue(0 < self.guide.view.progress < 1)
         self.start()
-        self.assertEqual(self.guide.step, "lower")
+        self.assertEqual(self.guide.step, "feel_up")
 
     def test_after_a_loss_it_goes_on_by_itself(self):
         self.start()
@@ -238,8 +238,79 @@ class GuideTests(GuideRig):
         self.assertFalse(self.arm.go)
         self.assertEqual(self.arm.state, "WAIT")
 
+    def go(self, way, to, seconds=2.0, digits=OPEN):
+        """The hand goes evenly from one place to the next."""
+        n = round(seconds / DT)
+        for i in range(1, n + 1):
+            self.show(digits, frame=moved_to(**{k: way.get(k, 0) + (to.get(k, 0) - way.get(k, 0)) * i / n for k in {*way, *to}}))
+        return to
+
+    def test_first_the_ways_of_the_hand(self):
+        self.start()
+        at, steps, low = {}, [], 1.0
+        for to in (dict(up=.10), dict(up=.10, side=.16, away=-.05), dict(up=.10, side=.10, away=-.05),
+                   dict(up=.10, side=.02, away=.08), dict(up=.10, side=-.18, away=.02)):
+            at = self.go(at, to)
+            self.show(OPEN, frame=moved_to(**at), seconds=1.4)
+            steps.append(self.guide.step)
+        self.assertEqual(steps[0], "feel_left")
+        self.assertEqual(steps[1], "feel_out")
+        self.assertEqual(steps[3], "feel_right")
+        self.assertEqual(steps[4], "lower")
+        self.assertLess(self.guide.last - self.guide.arm.not_before, 40)
+        self.guide.new_operator()
+        self.assertEqual(self.guide.feel, 0)                        # everybody once
+
+    def test_pushing_at_the_camera_is_not_the_way_to_the_bowl(self):
+        self.start()
+        at = self.go({}, dict(up=.10))
+        self.show(OPEN, frame=moved_to(**at), seconds=.8)
+        at = self.go(at, dict(up=.10, away=.09), 1.5)
+        self.show(OPEN, frame=moved_to(**at), seconds=.3)
+        self.assertEqual((self.guide.step, self.guide.view.message), ("feel_left", "Go left, not to the camera"))
+
+    def test_meanwhile_the_palm_stays_above_what_is_on_the_table(self):
+        self.start()
+        high = lambda: self.r.m.points(self.r.state)["palm"][1]
+        before = high()
+        self.show(OPEN, seconds=1)
+        self.assertAlmostEqual(high(), before, delta=.005)          # it does not rise by itself
+        at = self.go({}, dict(up=.12))
+        self.show(OPEN, frame=moved_to(**at), seconds=.8)
+        for to in (dict(up=-.10), dict(up=-.10, side=.15), dict(up=-.10, side=-.15)):
+            at = self.go(at, to)
+            if self.guide.step in FEEL:
+                self.assertGreater(high(), FEEL_KEEP - .02, to)
+        self.guide.feel = len(FEEL)
+        self.arm.follow.least_up = 0.0
+        last = high()
+        for _ in range(40):                                         # then slowly down, not at once
+            self.show(OPEN, frame=moved_to(**at))
+            self.assertGreater(high(), last - .02)
+            last = high()
+        self.assertLess(last, .14)
+
+    def test_nobody_gets_stuck_and_nobody_sweeps_the_table(self):
+        self.start()
+        self.show(OPEN, seconds=FEEL_MOST_S + 6)
+        self.assertEqual((self.guide.step, self.guide.view.message), ("feel_up", "A little higher"))
+        self.show(OPEN, frame=moved_to(up=.05), seconds=2)          # high enough, though not all the way
+        self.assertEqual(self.guide.step, "feel_left")
+        self.show(OPEN, frame=moved_to(up=.05), seconds=3 * FEEL_MOST_S + 3)
+        self.assertEqual(self.guide.step, "lower")
+
+    def test_the_ways_go_on_after_a_loss(self):
+        self.start()
+        at = self.go({}, dict(up=.10))
+        self.show(OPEN, frame=moved_to(**at), seconds=.8)
+        self.show(OPEN, frame={}, seconds=3)
+        self.assertEqual(self.guide.step, "lost")
+        self.show(OPEN, frame=moved_to(**at), seconds=2)
+        self.assertEqual((self.arm.state, self.guide.step), ("LIVE", "feel_left"))
+
     def test_one_round(self):
         self.start()
+        self.guide.feel = len(FEEL)
         for i in range(30):
             self.show(OPEN, frame=moved_to(up=-.004 * min(i, 20)))
         self.assertEqual(self.guide.step, "fist")
@@ -558,6 +629,7 @@ class GuideTests(GuideRig):
 
     def test_opening_too_early_counts_nothing(self):
         self.start()
+        self.guide.feel = len(FEEL)
         self.show(OPEN, frame=moved_to(up=-.08), seconds=2)
         self.show(FIST, frame=moved_to(up=-.08), seconds=1.2)
         self.show(FIST, frame=moved_to(up=.10), seconds=2)
@@ -598,7 +670,7 @@ class PictureTests(GuideTests):
         from types import SimpleNamespace
         from play_view import draw_play
         stops = set()
-        for step in ("welcome", "seat", "pose", "sign", "ready", "lower", "fist", "lift", "open", "done", "lost", "stopped",
+        for step in ("welcome", "seat", "pose", "sign", "ready", "lower", "fist", "lift", "open", "done", "lost", "stopped", *FEEL,
                      "home", "reset", "next", "go", "judge", "result", "final", "cheer", "unknown", None):
             for g in (SimpleNamespace(step=step), SimpleNamespace(
                     step=step, progress=.6, seconds=1.8, t=3.1, hand=(300, 260), target=(300, 300), message="Go on",

@@ -6,6 +6,7 @@ import math
 import cv2
 import numpy as np
 
+from play_feel import draw_feel_camera, draw_feel_card
 from play_rounds import BUTTONS, draw_button, draw_round_card
 
 # ---------------------------------------------------------------------------
@@ -129,8 +130,8 @@ STEP_CONFIG = {
         3,
     ),
     "lower": (
-        "Go down a little",
-        "Lower your hand about 4 cm",
+        "Go down slowly",
+        "Lower your hand to the sponge",
         "down",
         "sponge",
         PEACH_SOFT,
@@ -409,6 +410,9 @@ def _draw_camera_panel(out, g, ui, step, progress, seconds, t, message):
             cv2.polylines(out, [pts], False, WHITE, 6, cv2.LINE_AA)
             cv2.polylines(out, [pts], False, SKY, 3, cv2.LINE_AA)
 
+    if step in FEEL_STEPS:
+        draw_feel_camera(out, g, ui, step, progress, t)
+
     # Lower step: draw animated target ring (and subtle guide line from hand edge)
     if step == "lower" and target_px is not None:
         tx, ty = target_px
@@ -584,10 +588,14 @@ def _draw_confetti(out, t):
             cv2.line(out, (cx - dx, cy - dy), (cx + dx, cy + dy), color, 4, cv2.LINE_AA)
 
 
+FEEL_STEPS = ("feel_up", "feel_left", "feel_out", "feel_right")
 ROUND_STEPS = ("home", "reset", "next", "go", "judge", "result", "final", "cheer")
 
 
 def _draw_guide_panel(out, g, ui, step, progress, seconds, t, message):
+    if step in FEEL_STEPS:
+        draw_feel_card(out, g, ui, step, progress, t, message)
+        return
     if step in ROUND_STEPS:
         draw_round_card(out, g, ui, step, t)
         return
@@ -834,9 +842,11 @@ def _draw_robot_panel(out, g, ui, step):
         st_txt, st_bg, st_ink = "Stopped", CORAL_SOFT, CORAL_DARK
     elif step == "lost":
         st_txt, st_bg, st_ink = "Paused", AMBER_SOFT, AMBER_DARK
+    elif _get(g, "moving", False) is True:
+        st_txt, st_bg, st_ink = "Moving", AMBER_SOFT, AMBER_DARK
     elif step in ("seat", "pose", "sign", "reset", "next", "judge", "result", "final", "cheer"):
         st_txt, st_bg, st_ink = "Waiting", SKY_SOFT, SKY_DARK
-    elif step in ("ready", "lower", "fist", "lift", "open", "done", "go", "home"):
+    elif step in ("ready", "lower", "fist", "lift", "open", "done", "go", "home") or step in FEEL_STEPS:
         st_txt, st_bg, st_ink = "Active", MINT_SOFT, MINT_DARK
     else:
         st_txt, st_bg, st_ink = "Standby", BG_SUBTLE, INK_SECONDARY
