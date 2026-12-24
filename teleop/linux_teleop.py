@@ -253,6 +253,8 @@ def arguments():
                         help="Experimental: retain consistent D455 depth when the Pose calibration exaggerates a bend")
     mirror.add_argument("--by-joint", action="store_true",
                         help="Arm over the top: copy each joint, as before 2026-12-23 evening, instead of the hand's path")
+    mirror.add_argument("--level-hand", action="store_true",
+                        help="Never tilt the hand to come nearer to the base (as before 2026-12-24): for a full cup")
     mirror.add_argument("--hand-scale", type=float, default=0.6,
                         help="Arm over the top: robot centimetres per centimetre of your hand (default 0.6)")
     mirror.add_argument("--recover-elbow", action="store_true",
@@ -640,7 +642,7 @@ def run_mirror(bus, limits, args, stack):
                                    elbow_consensus=args.elbow_consensus,
                                    base_depth=not args.no_base_depth, base_band_deg=args.base_band_deg,
                                    torso_compensation=args.torso_compensation,
-                                   by_joint=args.by_joint, hand_scale=args.hand_scale, depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
+                                   by_joint=args.by_joint, hand_scale=args.hand_scale, level_hand=args.level_hand, depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                                    shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
                                    start_goal=goal, limits=limits, cable_limits=cable,
                                    hand=None if not args.hand_port else dict(
@@ -696,7 +698,7 @@ def run_mirror(bus, limits, args, stack):
                          depth_guard=args.depth_guard, audit_overlap=args.audit_overlap, recover_elbow=args.recover_elbow,
                          shoulder_floor=floor, adaptive_shoulder=args.adaptive_shoulder, soft_return=args.soft_return,
                          model=arm_model.ArmModel.load() if bus.over else None,
-                         follow_hand=args.hand_scale if by_hand else None)
+                         follow_hand=args.hand_scale if by_hand else None, level_hand=args.level_hand)
     vision = ["--realsense", "--no-trails", "--arm-tracking", "--right-arm-only"]
     if hand_port is None:
         vision.append("--no-hands")

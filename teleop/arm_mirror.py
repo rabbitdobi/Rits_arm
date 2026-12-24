@@ -118,6 +118,7 @@ VOLT_DEAD_S = 5.0         # not back by then: the supply cannot even hold the ar
 VOLT_HOLDS = 3            # this many holds within VOLT_WINDOW_S: stop until G
 VOLT_WINDOW_S = 30.0
 LIFT_LEAD = int(9 * 4096 / 360)  # following the hand, the shoulder may be sent this far above where it is
+RECOVER_REACH_M = 0.02    # from outside two limits at once the palm may go this much further out on its way back
 STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
 SHOULDER_DOWN_DEG = 15.0  # optional max shoulder travel downward from the start (--shoulder-down-deg)
 # The upper arm meets the board at ID 002 ~817-825 counts (bench 2026-12-16 and 12-18). The
@@ -584,6 +585,11 @@ class AngleFilter:
         self.recent = (self.recent + [unwrapped])[-3:]
         self.suspect = None
         self.last = candidate
+        if len(self.recent) == 3:
+            # The median is a frame late. Let small changes through at once, but give a jump (20 deg or
+            # more, perhaps one wrong reading) no weight.
+            ahead = unwrapped - candidate
+            candidate += 0.8 * ahead * max(0.0, 1 - abs(ahead) / 20)
         self.value = candidate if self.value is None else self.value + per_frame(SMOOTHING, dt) * (candidate - self.value)
         return verdict
 
@@ -597,7 +603,7 @@ class MirrorControl:
                  shoulder_board=SHOULDER_BOARD_COUNTS,
                  adaptive_shoulder=False, soft_return=False, shoulder_floor=None,
                  depth_guard=False, audit_overlap=False, torso_compensation=0.0, recover_elbow=False,
-                 elbow_consensus=False, base_depth=True, base_band_deg=None, model=None, follow_hand=None):
+                 elbow_consensus=False, base_depth=True, base_band_deg=None, model=None, follow_hand=None, level_hand=False):
         if goal is None:
             raise ValueError("MirrorControl needs the locked starting goal")
         self.clock = clock or time.perf_counter
@@ -607,12 +613,13 @@ class MirrorControl:
         self.edge = []                  # limits of the model that cut the last goal short
         self.joints = [m for m in MOTORS if m in set(joints)]
         self.used = [NAMES[m - 1] for m in self.joints]
+        self.slow_start = False         # started from a pose the palm cannot follow from
         self.follow = None              # HandFollow: the palm copies the hand's path, not joint by joint
         if follow_hand is not None:
             if model is None or self.joints != list(MOTORS) or robot_zero is not None or recover_elbow:
                 raise ValueError("Following the hand needs the arm model and all four joints, relative")
             from hand_follow import HandFollow
-            self.follow = HandFollow(model, follow_hand)
+            self.follow = HandFollow(model, follow_hand, tilting=not level_hand)
             self.used.remove("wrist")   # the robot's hand stays level: the operator's wrist is not needed
         # Needed for the first start. The base has no heading while the upper arm hangs
         # straight down (a common seated rest pose), so it may join later, unless it is
@@ -861,11 +868,13 @@ class MirrorControl:
         self.interrupted.clear()
         self.returned_at.clear()
         self.joint_good = {n: (now if zero.get(n) is not None else float("-inf")) for n in NAMES}
+        self.slow_start = self.slow_start and not first
         if first:
             # Only absolute joints have somewhere to travel: to the operator's actual angles.
             self.catching_up = {NAMES[m - 1] for m in self.joints if m in self.absolute}
             if self.follow is not None and not self.follow.starts_well(self.start):
                 self.catching_up = set(self.used)      # the palm first comes into its range, slowly
+                self.slow_start = True
         else:
             self.catching_up = {n for n in self.used if zero.get(n) is not None}
         self.resync = bool(self.catching_up)
@@ -1098,25 +1107,42 @@ class MirrorControl:
         moment. Every mix of where the joints are and where they are sent must be clear."""
         if self.model is None or self.present is None:
             return step
-        now = self.model.height(self.present)
-        enough = self.model.clear - 0.004
-        if now < enough:
-            enough = now - 0.0005              # already too low: only ways that do not go lower
+        # Also clear of the arm's own base, and not further out than the shoulder can lift: with the
+        # elbow ahead of a slow shoulder the palm went 3 cm beyond that. Outside a limit already: only
+        # ways that do not go further outside.
+        now = self.model.margins(self.present)
+        least = {"table": min(0.002, now["table"] - 0.0005), "base": min(0.001, now["base"]),
+                 "reach": min(0.001, now["reach"])}
+
+        def rooms(pose):
+            pairs = [{self.present[m], pose[m], (self.present[m] + pose[m]) // 2} for m in (2, 3, 4)]
+            for a in pairs[0]:
+                for b in pairs[1]:
+                    for c in pairs[2]:
+                        yield self.model.margins({1: 0, 2: a, 3: b, 4: c})
 
         def clear(pose):
-            pairs = [{self.present[m], pose[m], (self.present[m] + pose[m]) // 2} for m in (2, 3, 4)]
-            return all(self.model.height({1: 0, 2: a, 3: b, 4: c}) >= enough
-                       for a in pairs[0] for b in pairs[1] for c in pairs[2])
+            return all(room[name] >= v for room in rooms(pose) for name, v in least.items())
 
         if clear(step):
             return step
+        allowed = lambda pose: self.model.allowed(pose, self.goal)
         if not clear(self.goal):
             # Even what was sent before is not clear on its way: stop elbow and wrist where they are.
             hold = {**self.goal, 3: self.present[3], 4: self.present[4]}
             if clear(hold):
                 return hold
+            # Nor is that. Too low and too far out at once, every joint alone makes one of them worse, and
+            # the arm could never leave. Table and base stay as they are at worst; too far out only costs
+            # load, so for the way back it may be a little further.
+            now = list(rooms(self.goal))
+            least = {name: min(v, min(room[name] for room in now)) for name, v in least.items()}
+            least["reach"] -= RECOVER_REACH_M
+            allowed = lambda pose: True             # rooms() covers this pose itself too
+            if clear(step):
+                return step
         floor = min(self.model.height(self.goal), self.model.height(step)) - 0.001      # nor down faster
-        fits = lambda pose: (self.model.height(pose) >= floor and self.model.allowed(pose, self.goal)
+        fits = lambda pose: (self.model.height(pose) >= floor and allowed(pose)
                              and clear(pose))
         # Joint by joint, the one that lifts most first. Shortening all alike stopped every lift near
         # the table: levelling the hand dips the fingertips until the shoulder is up (17:55 run).
@@ -1602,7 +1628,7 @@ class MirrorControl:
                     most[m] = max(1, int(speed * power * dt))
                 share = 1.0
                 if self.follow is not None:     # all joints arrive together: the palm goes straight there
-                    share = min([1.0] + [most[m] / abs(target[m] - self.goal[m]) for m in self.goal
+                    share = min([per_frame(0.7, dt)] + [most[m] / abs(target[m] - self.goal[m]) for m in self.goal
                                          if target[m] != self.goal[m]])
                 for m in self.goal:
                     limit = most[m]
@@ -1656,6 +1682,12 @@ class MirrorControl:
                     if (n in self.catching_up and n in fresh_joints
                             and abs(target[m] - self.goal[m]) <= RESYNC_DONE_DEG * COUNTS_PER_DEG):
                         self.catching_up.discard(n)
+                if self.slow_start:       # until the hand has moved and all joints, the wrist too, are there
+                    if self.follow.waiting or any(abs(target[m] - self.goal[m]) > RESYNC_DONE_DEG * COUNTS_PER_DEG
+                                                  for m in self.goal):
+                        self.catching_up = set(self.used)
+                    else:
+                        self.slow_start = False
                 self.resync = bool(self.catching_up)
             self.last_send = self.clock()
         if self.state != "LIVE":

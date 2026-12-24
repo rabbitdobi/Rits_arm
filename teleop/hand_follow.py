@@ -5,12 +5,12 @@ with other proportions, and every error adds up at the palm. Here the operator's
 relative to the own shoulder: direction of the line shoulder -> wrist, and its length from the elbow's
 bend. How far it has moved since the start, times SCALE, moves the robot's palm the same way: up is
 up, away from the shoulder is away from the base, sideways turns the base. The model gives the joints
-for it, with the robot's hand kept at the start pose's pitch (level). The operator's wrist joint is
-not used.
+for it. The operator's wrist joint is not used, so the hand's pitch is free: it stays at the start
+pose's (level) wherever that is possible, and higher up it tilts as far as a place near the base needs.
+With a level hand alone the palm had a ring of 7 cm; tilting more than doubles the area.
 
-The palm can go only about 7 cm nearer or further. Going on beyond a limit does not count (like a
-mouse at the edge of the screen, SLIP): when the hand turns back, the arm follows at once instead of
-waiting until the hand is back where it left the limit.
+Going on beyond a limit does not count (like a mouse at the edge of the screen, SLIP): when the hand
+turns back, the arm follows at once instead of waiting until the hand is back where it left the limit.
 
 "Away" is the way the operator's arm points at the start, whichever way they face.
 """
@@ -25,6 +25,11 @@ INSIDE = 0.003                    # stay this far inside the model's limits
 MIDDLE = (0.295, 0.16)            # palm out and up, allowed with a level hand in every shape
 TILT = math.radians(35)           # the hand points up by this much more ...
 TILT_FROM, TILT_TO = 0.16, 0.32   # ... between these palm heights: level, it could not go above 26 cm
+TILT_UP = math.radians(70)        # the hand never points up by more than this
+TILT_FREE = (0.16, 0.24)          # below this palm height no extra tilt (it grasps there), above the second all
+TILT_STEP = math.radians(5)       # search for the least tilt in these steps, then between two of them
+WRIST_FOLD = 3000                 # ID 004: hand folded up from the forearm by 93 deg, set by hand on 2026-12-23
+START_COUNTS = 40                 # 3.5 deg: a start further off is first reached slowly
 DEADBAND_M = 0.004                # robot palm
 SLIP = 0.10                       # at most this fast (robot m/s): a short wrong reading shifts little
 
@@ -67,22 +72,28 @@ def hand_at(azimuth, elevation, bend):
 
 
 class HandFollow:
-    def __init__(self, model, scale=SCALE):
-        self.model, self.scale = model, scale
+    def __init__(self, model, scale=SCALE, tilting=True):
+        self.model, self.scale, self.tilting = model, scale, tilting
+        self.level = None             # the hand's pitch near the table; a new operator (R) keeps it
         self.limited = []             # limits that kept the palm from following the hand
         self.reset()
 
     def reset(self):
         """A new start: the hand's place now is the start pose."""
-        self.last, self.slip = (0.0, 0.0, 0.0), [0.0, 0.0]        # slip: palm out and up
+        self.waiting = True           # the hand has not moved yet
+        self.last, self.slip = (0.0, 0.0, 0.0), [0.0, 0.0, 0.0]   # slip: away, sideways, up
 
     def starts_well(self, start):
-        """True if the palm can follow from this pose without first moving into its range."""
-        return self._ok(*self.model.points(start)["palm"], self._pitch(start)) is not None
+        """True if following from this pose begins with this pose, not with a move into the range or of the wrist."""
+        pose = self._ok(*self.model.points(start)["palm"], self._pitch(start))
+        return pose is not None and all(abs(pose[m] - start[m]) <= START_COUNTS for m in pose)
 
     def _pitch(self, start):
-        pitch = self.model.pitch(start) - tilt(self.model.points(start)["palm"][1])
-        return pitch if self._ok(*MIDDLE, pitch) else self.model.pitch({1: 0, **GOOD_START})
+        """The pitch of a level hand, from the first start: at a later one (R) the hand may be tilted."""
+        if self.level is None:
+            pitch = self.model.pitch(start) - tilt(self.model.points(start)["palm"][1])
+            self.level = pitch if self._ok(*MIDDLE, pitch) else self.model.pitch({1: 0, **GOOD_START})
+        return self.level
 
     def target(self, start, zero, now, sign=1, dt=0.05):
         """Joint goals for the operator's angles `now`, given their angles `zero` at the pose `start`."""
@@ -93,24 +104,58 @@ class HandFollow:
         if math.dist(moved, self.last) < DEADBAND_M:
             moved = self.last                     # a still hand gives a still arm
         self.last = moved
-        if moved == (0.0, 0.0, 0.0) and self.slip == [0.0, 0.0]:
+        self.waiting = moved == (0.0, 0.0, 0.0) and self.slip == [0.0, 0.0, 0.0]
+        if self.waiting:
             self.limited = []
             return dict(start)                        # not moved yet: exactly the pose it has
         out, up = self.model.points(start)["palm"]
-        away, side = out + moved[0], moved[1]
-        want = [math.hypot(max(away, 0.05), side) + self.slip[0], up + moved[2] + self.slip[1]]
-        pose = self.reachable(*want, self._pitch(start))
+        # The slip counts for the direction too. With it only in the distance, a hand drawn in to the
+        # shoulder turned the base for a place 5 cm from its axis while the palm was at 24 cm: five
+        # times too far sideways.
+        want = [d + s for d, s in zip((out + moved[0], moved[1], up + moved[2]), self.slip)]
+        ahead = max(want[0], 0.05)                # never behind the base axis
+        angle = math.atan2(want[1], ahead)
+        pose = self.reachable(math.hypot(ahead, want[1]), want[2], self._pitch(start))
         if pose is None:
             return None
         if self.limited:
-            got = self.model.points({1: 0, **pose})["palm"]
-            for i in (0, 1):
-                self.slip[i] += max(-SLIP * dt, min(SLIP * dt, got[i] - want[i]))
-        return {1: start[1] + round(sign * math.atan2(side, max(away, 0.05)) * 2048 / math.pi), **pose}
+            far, high = self.model.points({1: 0, **pose})["palm"]
+            got = (far * math.cos(angle), far * math.sin(angle), high)
+            gap = [g - w for g, w in zip(got, want)]
+            if want[0] < ahead:                   # first up to the axis: the direction must not change
+                gap[:2] = ahead - want[0], 0.0
+            part = min(1.0, SLIP * dt / max(math.hypot(*gap), 1e-9))
+            self.slip = [s + part * g for s, g in zip(self.slip, gap)]
+        return {1: start[1] + round(sign * angle * 2048 / math.pi), **pose}
+
+    def _at(self, out, up, pitch):
+        pose = self.model.pose_for(out, up, pitch)
+        return pose if pose and min(self.model.margins({1: 0, **pose}).values()) >= INSIDE else None
 
     def _ok(self, out, up, pitch):
-        pose = self.model.pose_for(out, up, pitch + tilt(up))
-        return pose if pose and min(self.model.margins({1: 0, **pose}).values()) >= INSIDE else None
+        """IDs 2-4 for this palm place with the hand tilted as little as possible, or None."""
+        level = pitch + tilt(up)
+        pose = self._at(out, up, level)
+        if pose:
+            return pose
+        if not self.tilting or out >= MIDDLE[0]:  # tilting only helps to come nearer
+            return None
+        if self._at(MIDDLE[0], up, level) is None:
+            return None                           # higher than reachable() goes: from there it would drop
+        free = (up - TILT_FREE[0]) / (TILT_FREE[1] - TILT_FREE[0])
+        most = min(TILT_UP, level + max(0.0, min(1.0, free)) * (TILT_UP - level))
+        near = level
+        while near < most:
+            far = min(most, near + TILT_STEP)
+            pose = self._at(out, up, far)
+            if pose:
+                for _ in range(5):                # no steps in the hand's angle along a path
+                    half = (far + near) / 2
+                    better = self._at(out, up, half)
+                    far, near, pose = (half, near, better) if better else (far, half, pose)
+                return pose if pose[4] >= WRIST_FOLD else None
+            near = far
+        return None
 
     def _towards(self, wanted, middle, at):
         """The allowed value nearest to `wanted` on the way from `middle`, or None."""
@@ -131,7 +176,7 @@ class HandFollow:
             return pose
         free = self.model.pose_for(out, up, pitch + tilt(up))
         self.limited = ["reach"] if free is None else [
-            name for name, room in self.model.margins({1: 0, **free}).items() if room < INSIDE]
+            name for name, room in self.model.margins({1: 0, **free}).items() if room < INSIDE] or ["joints"]
         # Height first: a raised hand also comes nearer to the shoulder, and keeping that distance would
         # hold the palm at 17 cm. At every height the middle distance is allowed.
         wanted = up

@@ -10,9 +10,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arm_side
 import linux_teleop
-from arm_mirror import MirrorControl
+from arm_mirror import AngleFilter, MirrorControl
 from arm_model import BENCH, CLEAR, GOOD_START, REACH, TURN, ArmModel
-from hand_follow import HandFollow, hand_at, tilt
+from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, HandFollow, hand_at, tilt
 from test_arm_mirror import IdentityElbow, Rig, hide_wrist, world
 
 START = {1: 1450, **GOOD_START}
@@ -44,6 +44,17 @@ def moved_to(away=0.0, side=0.0, up=0.0):
     return world(elbow_deg=bend, raise_deg=line - inner, yaw_deg=math.degrees(math.atan2(y, x)))
 
 
+class FilterTests(unittest.TestCase):
+    def test_small_changes_arrive_at_once_but_a_spike_is_ignored(self):
+        f = AngleFilter()
+        for v in (0, 0, 0, 50):
+            f.update(v)
+        self.assertEqual(f.value, 0)
+        for v in (0, 0, 5):
+            f.update(v)
+        self.assertTrue(0 < f.value < 5, f.value)
+
+
 class GeometryTests(unittest.TestCase):
     def test_joints_for_a_palm_place_and_back(self):
         m, rng = model(), random.Random(1)
@@ -57,7 +68,7 @@ class GeometryTests(unittest.TestCase):
                 self.assertLess(math.dist(m.points({1: 0, **again})[name], m.points(pose)[name]), .002)
             n += 1
 
-    def test_any_wish_gives_an_allowed_level_pose_without_jumps(self):
+    def test_any_wish_gives_an_allowed_pose_without_jumps(self):
         for fingers, turn in (([180] * 5, 90), ([0] * 5, 0), ([60] * 5, 45)):
             m = model()
             m.set_hand(fingers, turn)
@@ -68,10 +79,63 @@ class GeometryTests(unittest.TestCase):
                 pose = follow.reachable(out, up, m.pitch(START))
                 self.assertIsNotNone(pose)
                 self.assertEqual(m.blocked({1: 0, **pose}), [])
-                self.assertAlmostEqual(m.pitch(pose), m.pitch(START) + tilt(m.points({1: 0, **pose})["palm"][1]), delta=.006)
+                height = m.points({1: 0, **pose})["palm"][1]
+                extra = m.pitch(pose) - m.pitch(START) - tilt(height)
+                self.assertGreater(extra, -.006)
+                self.assertLess(m.pitch(pose), TILT_UP + .006)
+                if extra > .006:
+                    self.assertGreaterEqual(pose[4], WRIST_FOLD)
+                if height < TILT_FREE[0]:
+                    self.assertLess(extra, .006)             # level where it grasps
                 if last:
-                    self.assertLess(max(abs(pose[j] - last[j]) for j in pose), 80, (i, pose, last))
+                    self.assertLess(max(abs(pose[j] - last[j]) for j in pose), 150, (i, pose, last))
                 last = pose
+
+    def test_tilting_the_hand_opens_the_space_near_the_base(self):
+        # 2026-12-24: with a level hand the palm had only 26-33 cm; the operator asked for 11-29 cm.
+        m = model()
+        follow = HandFollow(m)
+        for up, nearest in ((.14, .27), (.24, .24), (.30, .21), (.36, .20)):
+            pose = follow.reachable(.10, up, m.pitch(START))
+            out, height = m.points({1: 0, **pose})["palm"]
+            self.assertLess(out, nearest)
+            self.assertAlmostEqual(height, up, delta=.003)
+        level = HandFollow(m, tilting=False).reachable(.10, .30, m.pitch(START))
+        self.assertGreater(m.points({1: 0, **level})["palm"][0], .25)
+
+    def test_near_limit_does_not_amplify_sideways_motion(self):
+        # The palm waits at 26 cm while the hand is drawn in further: the base must not turn as if it were there.
+        follow = HandFollow(model())
+        zero, near = dict(base=0, shoulder=0, elbow=30), dict(base=0, shoulder=0, elbow=120)
+        for _ in range(50):
+            before = follow.target(START, zero, near)
+        after = follow.target(START, zero, dict(near, base=10))
+        side = .6 * hand_at(10, 0, 120)[1]
+        self.assertAlmostEqual(palm(after)[1] - palm(before)[1], side, delta=.003)
+
+    def test_a_start_it_cannot_keep_is_not_a_good_start(self):
+        # From a review: this one was accepted, and the first movement turned the wrist by 56 deg.
+        follow = HandFollow(model())
+        self.assertFalse(follow.starts_well({1: 1450, 2: 1848, 3: 1866, 4: 3228}))
+        self.assertTrue(HandFollow(model()).starts_well(START))
+
+    def test_the_base_rests_while_the_hand_rests(self):
+        # From a review: with the hand drawn in behind the shoulder the base went on turning by 9 deg.
+        follow = HandFollow(model())
+        zero = dict(base=0, shoulder=0, elbow=0)
+        for i in range(21):
+            pose = follow.target(START, zero, dict(base=6 * i, shoulder=0, elbow=135 * i / 20))
+        bases = [pose[1]] + [follow.target(START, zero, dict(base=120, shoulder=0, elbow=135))[1] for _ in range(80)]
+        self.assertLess(max(bases) - min(bases), 12)
+
+    def test_an_unusual_start_pose_does_not_turn_the_hand(self):
+        # From a review: a start with the hand pointing up 62 deg jumped to 29 deg at the first movement.
+        m = model()
+        start = {1: 1450, 2: 1591, 3: 1834, 4: 3091}
+        follow = HandFollow(m)
+        self.assertTrue(follow.starts_well(start))
+        pose = follow.target(start, dict(base=0, shoulder=0, elbow=70), dict(base=0, shoulder=0, elbow=68))
+        self.assertLess(abs(m.pitch(pose) - m.pitch(start)), .06)
 
 
 class FollowRig(IdentityElbow):
@@ -261,6 +325,73 @@ class ReviewTests(FollowRig):
             low = min(low, r.m.height(r.state))
         self.assertGreater(low, CLEAR - .004)
 
+    def test_a_new_operator_gets_a_level_hand_even_if_it_was_tilted(self):
+        r = self.rig()
+        drawn_in = moved_to(up=.20, away=-.20)
+        r.run([moved_to(up=.20 * i / 20, away=-.20 * i / 20) for i in range(21)] + [drawn_in] * 30, dt=.05)
+        height = palm(r.state)[2]
+        self.assertGreater(r.m.pitch(r.state) - r.m.pitch(START) - tilt(height), math.radians(8))      # tilted
+        r.c.frame(dict(world(**POSE), depth={"color_frame_number": 10 ** 6}), ord("r"), r.t, r.t)
+        r.n = 10 ** 6
+        r.t += .05
+        r.run([world(**POSE)] * 40, dt=.05)
+        self.assertEqual(r.c.state, "LIVE")
+        r.run([moved_to(up=-.01 * min(i, 22)) for i in range(80)], dt=.05)
+        self.assertLess(palm(r.state)[2], .15)
+        self.assertAlmostEqual(r.m.pitch(r.state), r.m.pitch(START), delta=math.radians(3))
+
+    def test_unusual_starts_are_left_slowly(self):
+        # From a review: the wrist turned by 59 deg in 0.6 s, and the palm fell by 12 cm for 1 cm of hand.
+        for start, move in (({1: 1450, 2: 1848, 3: 1866, 4: 3228}, .015), ({1: 1450, 2: 2173, 3: 1435, 4: 3996}, -.01)):
+            r = Rig(joints=(1, 2, 3, 4))
+            r.state.update(start)
+            r.c = MirrorControl(r.bus, {m: (0, 4095) for m in start}, (1, 2, 3, 4), arm_side.signs("over"),
+                                range_deg=120, speed_deg=150, goal=dict(start), clock=lambda: r.t, log=r.lines.append,
+                                model=model(), follow_hand=.6, base_band_deg=2)
+            r.run([world(**POSE)] * 25)
+            self.assertEqual(r.c.goal, start)
+            for _ in range(20):
+                before = dict(r.c.goal)
+                r.run([moved_to(up=move)], dt=.05)
+                self.assertLessEqual(max(abs(r.c.goal[m] - before[m]) for m in start), 24)       # 30 deg/s, 70 ms
+            r.run([moved_to(up=move)] * 120, dt=.05)
+            if move > 0:
+                self.assertFalse(r.c.catching_up)        # there, at normal speed again
+
+    def test_a_sagging_arm_too_far_out_finds_its_way_back(self):
+        # From a review: goal and sag together were outside two limits, and no step was allowed any more.
+        r = self.rig()
+        goal = {1: 1450, 2: 1565, 3: 2280, 4: 3300}
+        r.c.goal, r.c.present = dict(goal), {**goal, 2: goal[2] - 34}
+        for _ in range(60):
+            step = {m: g + max(-100, min(100, START[m] - g)) for m, g in r.c.goal.items()}
+            step = r.c._on_the_way(r.c._inside(step))
+            r.c.goal = dict(step)
+            r.c.present = {**step, 2: step[2] - 34}
+        for m in START:
+            self.assertAlmostEqual(r.c.goal[m], START[m], delta=3)
+
+    def test_a_fast_elbow_cannot_take_the_palm_too_far_out(self):
+        r = self.rig()
+        here = {1: 1450, 2: 1740, 3: 2380, 4: 3500}
+        r.c.present, r.c.goal = here, dict(here)
+        target = {**here, 2: 1820, 3: 2300}
+        self.assertFalse(r.m.blocked(target))
+        step = r.c._on_the_way(target)
+        self.assertGreater(step[2], here[2])
+        self.assertLessEqual(r.m.points({**here, 3: step[3]})["palm"][0], REACH)
+
+    def test_a_fast_shoulder_cannot_take_the_wrist_into_the_base(self):
+        r = self.rig()
+        here = {1: 1450, 2: 2020, 3: 2700, 4: 3400}
+        r.c.present, r.c.goal = here, dict(here)
+        target = {**here, 2: 2100, 3: 2620}
+        self.assertFalse(r.m.blocked(target))
+        step = r.c._on_the_way(target)
+        for a in (here[2], step[2]):
+            for b in (here[3], step[3]):
+                self.assertGreaterEqual(r.m.margins({**step, 2: a, 3: b})["base"], 0)
+
     def test_an_unsafe_old_goal_is_replaced(self):
         r = self.rig()
         r.c.present = {1: 1450, 2: 1810, 3: 2670, 4: 3272}
@@ -290,7 +421,7 @@ class ArgumentTests(unittest.TestCase):
         base = ["x", "mirror", "--arm-port", "/dev/a"]
         with patch.object(sys, "argv", base):
             args = linux_teleop.arguments()
-        self.assertEqual((args.by_joint, args.hand_scale), (False, .6))
+        self.assertEqual((args.by_joint, args.hand_scale, args.level_hand), (False, .6, False))
         with patch.object(sys, "argv", base + ["--hand-scale", "3"]), patch("sys.stderr"), self.assertRaises(SystemExit):
             linux_teleop.arguments()
 
