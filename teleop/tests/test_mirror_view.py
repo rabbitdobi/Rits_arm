@@ -73,6 +73,30 @@ class DashboardTests(unittest.TestCase):
         self.r.run([self.frame])
         self.assertIn("Elbow uncertain. Move it away from your torso", self.render())
 
+    def test_sliding_back_asks_to_move_forward(self):
+        self.r.run([self.frame] * 18)
+        shoulder = self.frame["human_arm"]["points"]["Right_Shoulder"]
+
+        def at(across, start, seconds, **kw):
+            shoulder.update(image_x=1 - across, **kw)
+            for i in range(int(seconds * 10)):
+                with patch.object(cv2, "putText", wraps=cv2.putText) as draw:
+                    view.render_mirror(self.image, self.frame["human_arm"], self.r.c, 19, 1000 * (start + i / 10))
+            return "MOVE FORWARD" in [c.args[1] for c in draw.call_args_list]
+
+        view._seat.__init__()
+        self.assertFalse(at(.33, 0, 3))
+        self.assertFalse(at(.15, 3, .8))                          # leaning back for a moment
+        self.assertFalse(at(.33, 4, 2))
+        self.assertTrue(at(.15, 6, 4))
+        self.assertTrue(at(.15, 10, 2, visible=False))            # out of the picture
+        self.assertTrue(at(.255, 12, 3, visible=True))            # not far enough yet
+        self.assertFalse(at(.33, 15, 3))
+        self.assertTrue(at(.15, 18, 4))
+        self.assertFalse(at(.33, 0, 1))                           # a new run
+        self.r.c._set("STOPPED", "stop key")
+        self.assertFalse(at(.15, 1, 4))                           # the stop message comes first
+
     def test_hand_panel(self):
         self.r.run([self.frame] * 18)
         c = self.r.c

@@ -4,6 +4,8 @@ import math
 import cv2
 import numpy as np
 
+from seat import GOOD, Seat
+
 # BGR
 BG = (24, 20, 16)
 PANEL = (34, 29, 24)
@@ -17,6 +19,7 @@ BLUE = (255, 193, 114)
 AA = cv2.LINE_AA
 NAMES = ("base", "shoulder", "elbow", "wrist")
 _FINGERS = ("Thumb", "Index", "Mid", "Ring", "Pinky")
+_seat = Seat()
 
 
 def _mix(color, base, alpha):
@@ -467,6 +470,12 @@ def render_mirror(
         cv2.resize(image, (640, 480), dst=camera)
     draw_arm(camera, arm, filtered, states)
     tag, col, title, detail = guidance(live, [s[0] for s in states])
+    if _seat.update(arm, elapsed_ms / 1000) and live.state != "STOPPED":
+        # Also over a lost arm: sliding back is why it is lost.
+        col, title, detail = GOLD, "MOVE FORWARD", "Slide your chair toward the robot"
+        x = round(GOOD * 640)
+        cv2.line(camera, (x, 60), (x, 420), GOLD, 2, AA)
+        cv2.arrowedLine(camera, (x - 110, 60), (x - 8, 60), GOLD, 6, AA, tipLength=0.35)
     # Application header
     logo = [(24, 43), (37, 22), (54, 34)]
     cv2.polylines(out, [np.array(logo, np.int32)], False, MINT, 3, AA)
