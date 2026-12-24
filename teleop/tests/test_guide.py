@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 import linux_teleop
-from guide import HOLD_S, Guide, is_v
+from guide import HOLD_S, ROUND_S, Guide, is_rock, is_v
 from hand_link import HandLink, MirrorWithHand
 from test_arm_mirror import world
 from test_hand_follow import POSE, FollowRig, moved_to
@@ -17,7 +17,7 @@ try:
 except ImportError:
     cv2 = None
 
-OPEN, FIST, V = [180] * 5, [0] * 5, [60, 175, 170, 20, 30]
+OPEN, FIST, V, ROCK = [180] * 5, [0] * 5, [60, 175, 170, 20, 30], [40, 175, 15, 20, 165]
 DT = .066
 
 
@@ -28,6 +28,9 @@ class SignTests(unittest.TestCase):
         for other in (OPEN, FIST, [90] * 5, [180, 180, 0, 0, 0], [180, 180, 180, 180, 0], [0, 100, 120, 80, 85],
                       None, [], [1, 2], "12345", [float("nan")] * 5, [None] * 5):
             self.assertFalse(is_v(other), other)
+            self.assertFalse(is_rock(other), other)
+        self.assertTrue(is_rock(ROCK) and is_rock([180, 150, 60, 70, 130]))
+        self.assertFalse(is_rock(V) or is_v(ROCK))
 
 
 class GuideTests(FollowRig):
@@ -88,6 +91,11 @@ class GuideTests(FollowRig):
         self.assertEqual((self.arm.state, self.guide.step), ("WAIT", "lost"))
         self.start()
 
+    def test_rock_does_nothing_before_the_end(self):
+        self.start()
+        self.show(ROCK, seconds=2)
+        self.assertEqual(self.arm.state, "LIVE")
+
     def test_a_sign_does_not_undo_a_stop(self):
         self.start()
         self.key("s")
@@ -128,10 +136,100 @@ class GuideTests(FollowRig):
         self.assertEqual(self.show(OPEN, frame=moved_to(up=.14), seconds=1.5), "done")
         self.assertEqual(self.guide.stats["successes"], 1)
         self.assertGreaterEqual(self.guide.stats["best_hold"], HOLD_S)
-        self.assertEqual(self.show(OPEN, seconds=5), "lower")
+        self.assertEqual((self.show(OPEN, seconds=5), self.arm.state), ("reset", "WAIT"))      # once is enough
+        self.show(OPEN, seconds=5)
+        self.assertEqual(self.arm.state, "WAIT")
         self.assertIn("done", [e["step"] for e in self.log if e.get("kind") == "guide"])
         self.key("r")
         self.assertEqual(self.guide.stats["tries"], 0)
+
+    def trials(self):
+        return [e for e in self.log if e.get("kind") == "trial"]
+
+    def to_rounds(self):
+        self.start()
+        self.key("t")
+        self.assertEqual((self.show(OPEN), self.arm.state), ("reset", "WAIT"))
+        self.key("p")
+        self.assertEqual((self.show(OPEN), self.arm.state), ("next", "WAIT"))
+
+    def test_three_rounds_that_count(self):
+        self.to_rounds()
+        for i, key in enumerate("201"):
+            if i:
+                self.show(V, seconds=8)                             # eager: the sponge is not back yet
+                self.assertEqual((self.guide.step, self.arm.state), ("reset", "WAIT"), i)
+                self.key("p")
+            self.show(OPEN, seconds=5)
+            self.assertEqual((self.guide.step, self.arm.state), ("next", "WAIT"), i)
+            self.start()
+            self.assertEqual(self.guide.step, "go")
+            self.assertIsNone(self.guide.view.message)
+            self.show(OPEN, seconds=3)
+            self.key(key)
+            self.assertEqual((self.guide.step, self.arm.state), ("result", "WAIT"), i)
+        self.show(V, seconds=8)
+        self.assertEqual((self.guide.step, self.arm.state), ("final", "WAIT"))            # no fourth one
+        at = dict(self.r.state)
+        self.assertEqual(self.show(ROCK, seconds=.3), "cheer")
+        self.show(V, seconds=5)
+        self.assertEqual((self.guide.step, self.arm.state, self.r.state), ("cheer", "WAIT", at))
+        self.assertEqual([(e["round"], e["level"], e["timeout"]) for e in self.trials()],
+                         [(1, 2, False), (2, 0, False), (3, 1, False)])
+        self.assertTrue(all(3 < e["seconds"] < 6 for e in self.trials()))
+        self.key("r")
+        self.assertTrue(self.guide.practising)
+        self.assertEqual((self.guide.results, self.guide.person), ([], 3))
+
+    def test_a_round_ends_by_itself(self):
+        self.to_rounds()
+        self.start()
+        self.show(OPEN, seconds=ROUND_S - 2)
+        self.assertEqual(self.guide.step, "go")
+        self.assertEqual((self.show(OPEN, seconds=4), self.arm.state), ("judge", "WAIT"))
+        self.assertEqual((self.show(V, seconds=4), self.arm.state), ("judge", "WAIT"))    # first the result
+        self.key("0")
+        self.assertAlmostEqual(self.trials()[0]["seconds"], ROUND_S, delta=.11)      # one frame
+        self.assertTrue(self.trials()[0]["timeout"])
+
+    def test_loss_and_stop_in_a_round(self):
+        self.to_rounds()
+        self.start()
+        self.show(OPEN, frame={}, seconds=2)
+        self.assertEqual(self.guide.step, "lost")
+        self.start()                                                                # the same round goes on
+        self.assertEqual((self.guide.step, len(self.guide.results)), ("go", 0))
+        self.key("s")
+        self.key("2")
+        self.assertEqual(self.arm.state, "STOPPED")                                 # a result does not undo a stop
+        self.assertEqual([(e["lost"], e["stopped"], e["level"]) for e in self.trials()], [(1, 1, 2)])
+
+    def test_taking_back(self):
+        self.to_rounds()
+        self.start()
+        self.key("t")                                                               # redo: no result
+        self.assertEqual((self.guide.results, self.trials()[-1]["level"], self.arm.state), ([], None, "WAIT"))
+        self.key("p")
+        self.start()
+        self.key("p")                                                               # means nothing in a round
+        self.key("1")
+        self.assertFalse(self.guide.placed)
+        self.key("t")                                                               # wrong key: the result is gone
+        self.assertEqual((self.guide.results, self.trials()[-1]["undone"]), ([], 1))
+        self.key("1")
+        self.assertEqual(self.guide.results, [])                                     # no round runs: no result
+
+    def test_what_happened_is_noted(self):
+        self.to_rounds()
+        self.start()
+        self.show(OPEN, frame=moved_to(up=-.08), seconds=1.5)
+        self.show(FIST, frame=moved_to(up=-.08), seconds=1.2)
+        self.show(FIST, frame=moved_to(up=.12), seconds=5)
+        self.key("1")
+        e = self.trials()[0]
+        self.assertEqual(e["grips"], 1)
+        self.assertGreaterEqual(e["best_hold"], HOLD_S)
+        self.assertLess(e["first_grip_s"], e["lifted_s"])
 
     def test_opening_too_early_counts_nothing(self):
         self.start()
@@ -176,7 +274,7 @@ class PictureTests(GuideTests):
         from play_view import draw_play
         stops = set()
         for step in ("seat", "pose", "sign", "ready", "lower", "fist", "lift", "open", "done", "lost", "stopped",
-                     "unknown", None):
+                     "reset", "next", "go", "judge", "result", "final", "cheer", "unknown", None):
             for g in (SimpleNamespace(step=step), SimpleNamespace(
                     step=step, progress=.6, seconds=1.8, t=3.1, hand=(300, 260), target=(300, 300), message="Go on",
                     stats=dict(tries=2), fingers=[180] * 5, warn="Low supply voltage 10.2 V", fps=15.0, clock="01:12",

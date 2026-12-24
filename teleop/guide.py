@@ -1,11 +1,15 @@
-"""A V sign starts the arm, then the window leads through one grasp (menu 2).
+"""A V sign starts the arm; one practice grasp, then three rounds that count (menu 2).
 
-The arm never starts by itself here. At the start, after S and G, and whenever it has lost the operator for a
-second, it waits for a V sign held for SIGN_S, so nobody reaching in to place the sponge is surprised by an arm
-that goes on. In seven runs of 2026-12-24 (12 minutes) no such sign was seen by accident.
+The arm never starts by itself here. At the start, after S and G, between two rounds, and whenever it has lost the
+operator for a second, it waits for a V sign held for SIGN_S, so nobody reaching in to place the sponge is surprised
+by an arm that goes on. In seven runs of 2026-12-24 (12 minutes) no such sign was seen by accident.
+After the last round, index and little finger up (rock) starts the party. It moves nothing.
 
-This file decides which step it is; vision/play_view.py draws it. The robot does not feel the sponge: a round
-counts when the fist was closed low down, went up 5 cm and stayed for HOLD_S. That is practice, not a result.
+Practice leads through one grasp step by step. The rounds follow the experiment plan (2026-12-24): the sponge into
+the bowl within ROUND_S, no help on the way. The robot does not feel the sponge, so the person at the keyboard says
+how a round went: 2 in the bowl, 1 only lifted (5 cm for 3 s), 0 missed. Before each round that person puts the
+sponge back and presses P; until then a V does nothing. T skips the practice, or takes the round back.
+Every round is a line of kind "trial" in the hand log, and is printed. vision/play_view.py draws the window.
 """
 import math
 from types import SimpleNamespace
@@ -16,23 +20,37 @@ SIGN_S = 0.8                    # the V sign must be held this long ...
 SIGN_GAP_S = 0.25               # ... with gaps no longer than this
 GO_S = 5.0                      # after the sign the arm must start within this time, or a new sign is needed
 UP, DOWN, APART = 110, 90, 50   # finger values: index and middle above UP, ring and little below DOWN
-LOW, NOT_LOW = 0.125, 0.150     # robot palm: low enough to grasp; too high again
+LOW, NOT_LOW = 0.135, 0.165     # robot palm: low enough to grasp; too high again
 LIFTED, HOLD_S = 0.05, 3.0      # this much higher for this long
 DONE_S = 4.0
+ROUNDS = 3                      # from the experiment plan
+# 24 whole grasps of 2026-12-24 (open hand, grip, 5 cm up, open again): median 16 s, 90% within 35 s, longest 58 s.
+ROUND_S = 60.0
+RESULT_S = 4.0                  # how long a round's result is shown
 SETTLE_S = 0.3                  # a fist or an open hand counts after this long
 SHOW_S = 0.8                    # while waiting, the window changes to a step that has lasted this long
 NOTE_S = 2.5                    # a hint stays this long
 BEND, RAISED = (60, 135), (-0.12, 0.22)     # start pose: elbow bend in degrees, hand above the shoulder in m
 
 
-def is_v(digits):
-    """The two-finger sign from five finger values (0 fist, 180 open, thumb first). The thumb does not matter."""
+def _sign_of(digits, up, down):
+    """True if just these fingers are up, from five values (0 fist, 180 open, thumb first)."""
     if not isinstance(digits, (list, tuple)) or len(digits) != 5:
         return False
     if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in digits):
         return False
-    up, down = min(digits[1:3]), max(digits[3:5])
+    up, down = min(digits[i] for i in up), max(digits[i] for i in down)
     return up > UP and down < DOWN and up - down > APART
+
+
+def is_v(digits):
+    """Index and middle finger: go. The thumb is read too badly to matter."""
+    return _sign_of(digits, (1, 2), (3, 4))
+
+
+def is_rock(digits):
+    """Index and little finger: we won."""
+    return _sign_of(digits, (1, 4), (2, 3))
 
 
 class Guide:
@@ -41,10 +59,18 @@ class Guide:
         self.arm, self.hand = arm, hand
         arm.ask_go = True
         self.last = self.view = None
+        self.person = 0
         self.new_operator()
 
     def new_operator(self):
         """The next person: everything from the beginning."""
+        self.person += 1
+        self.practising = True
+        self.results = []                        # 2 in the bowl, 1 lifted, 0 missed
+        self.placed = False                      # the sponge is back and nobody reaches in (key P)
+        self.round = None                        # the running round: dict(start, grips, ...)
+        self.shown = None                        # until when the last result is shown
+
         self.seat = Seat()
         self.step, self.since = "pose", None
         self.sign_t = self.sign_seen = None      # start and last sight of the V sign
@@ -55,6 +81,48 @@ class Guide:
         self.note, self.note_t = None, -math.inf
         self.started = False
         self.stats = dict(tries=0, successes=0, best_hold=0.0)
+
+    def key(self, key, now):
+        """Keys of the person beside the operator."""
+        key = chr(key).lower() if 0 <= key < 256 else ""
+        if key == "r":
+            self.new_operator()
+        elif key in ("0", "1", "2") and self.round is not None:
+            self._end_round(int(key), now)
+        elif key == "p" and not self.practising and self.round is None and len(self.results) < ROUNDS:
+            self.placed = True
+        elif key == "t":
+            if self.practising:
+                self._rounds(now)
+            elif self.round is not None:
+                self._end_round(None, now)
+            elif self.results:
+                self._record(dict(round=len(self.results), level=None, undone=self.results.pop()), now)
+                self.shown = None
+
+    def _rounds(self, now):
+        """Practice is over: the arm waits for the sponge and the first V sign."""
+        self.practising, self.placed, self.note = False, False, None
+        self.arm.pause("before the first round")
+
+    def _end_round(self, level, now):
+        r, self.round, self.placed = self.round, None, False
+        self.arm.pause("between rounds")
+        entry = dict(round=len(self.results) + 1, level=level, seconds=round((r["end"] or now) - r["start"], 1),
+                     timeout=r["end"] is not None, first_grip_s=r["grip"], lifted_s=r["lifted"], grips=r["grips"],
+                     best_hold=round(r["best"], 1), lost=r["lost"], stopped=r["stopped"])
+        if level is not None:
+            self.results.append(level)
+            self.shown = now + RESULT_S
+        self._record(entry, now)
+
+    def _record(self, entry, now):
+        entry = dict(kind="trial", t=round(now, 3), person=self.person, **entry)
+        if self.hand.log is not None:
+            self.hand.log(entry)
+        words = {None: "taken back", 0: "missed", 1: "lifted", 2: "in the bowl"}[entry["level"]]
+        print(f"Person {self.person}, round {entry['round']}: {words}"
+              + (f", {entry['seconds']} s" if "seconds" in entry else ""), flush=True)
 
     def _go(self, step, now):
         if step != self.step:
@@ -95,7 +163,8 @@ class Guide:
         else:
             self.started = True
             self.sign_t = self.sign_seen = None
-            progress = self._practice(digits, now, dt)
+            progress = self._practice(digits, now, dt) if self.practising else self._play(now, dt)
+        self._watch_round(now)
         self._draw(body, digits, progress, now)
 
     def _pose(self, body):
@@ -119,6 +188,20 @@ class Guide:
         if self.arm.go:                          # the sign was given: the arm waits for a steady hand
             self._go("ready", now)
             return min(1.0, (now - self.since) / 1.0)
+        if self.shown is not None and now < self.shown:
+            self._go("result", now)
+            return 0.0
+        if not self.practising and len(self.results) >= ROUNDS:
+            self._go("cheer" if self.step == "cheer" or is_rock(digits) else "final", now)     # until R: the next person
+            return 0.0
+        if self.round is not None and self.round["end"] is not None:
+            self._go("judge", now)               # time is up: how did it go?
+            return 0.0
+        between = not self.practising and self.round is None
+        if between and not self.placed:
+            self.sign_t = self.sign_seen = None  # a V counts only once the sponge is back
+            self._go("reset", now)
+            return 0.0
         pose = None if other else self._pose(body)
         if back:
             step = "seat"
@@ -134,13 +217,15 @@ class Guide:
             self.arm.give_go(now + GO_S)
             self._go("ready", now)
             return progress
-        if step == "sign" and self.started and not progress:
+        if step == "sign" and between:
+            step = "next"
+        elif step == "sign" and self.started and not progress:
             step = "lost"
         # The readings of a waiting person jump about: the window changes only for something that lasts.
-        if progress or step == self.step or self.step not in ("seat", "pose", "sign", "lost"):
+        if progress or step == self.step or self.step not in ("seat", "pose", "sign", "lost", "next"):
             self.next = None
             if progress:
-                step = "sign"
+                step = "next" if between else "sign"
         elif self.next is None or self.next[0] != step:
             self.next = step, now
         if self.next is not None and now - self.next[1] < SHOW_S:
@@ -155,14 +240,52 @@ class Guide:
             return None
         return self.arm.model.points(self.arm.present)["palm"][1]
 
-    def _practice(self, digits, now, dt):
-        high = self._height()
+    def _grip(self, now):
+        """(closed, open) for SETTLE_S, from what the hand was last told."""
         sent = self.hand.fingers[1:]
         shut, wide = sum(v < 70 for v in sent) >= 3, sum(v > 120 for v in sent) >= 3
         self.closed = (self.closed if self.closed is not None else now) if shut else None
         self.opened = (self.opened if self.opened is not None else now) if wide else None
-        fist = self.closed is not None and now - self.closed >= SETTLE_S
-        let_go = self.opened is not None and now - self.opened >= SETTLE_S
+        return (self.closed is not None and now - self.closed >= SETTLE_S,
+                self.opened is not None and now - self.opened >= SETTLE_S)
+
+    def _play(self, now, dt):
+        """A round that counts: only the clock is shown. What happens is noted for the log."""
+        if self.round is None:
+            self.round = dict(start=now, end=None, grips=0, grip=None, lifted=None, best=0.0, lost=0, stopped=0,
+                              held=0.0, low=None, away=None)
+        self._go("go", now)
+        r, high = self.round, self._height()
+        r["away"] = None
+        fist, _ = self._grip(now)
+        if high is None or not fist:
+            r["held"], r["low"] = 0.0, None
+        else:
+            if r["low"] is None:
+                r["low"], r["grips"] = high, r["grips"] + 1
+                r["grip"] = r["grip"] if r["grip"] is not None else round(now - r["start"], 1)
+            r["low"] = min(r["low"], high)
+            r["held"] = r["held"] + dt if high >= r["low"] + LIFTED else 0.0
+            r["best"] = max(r["best"], r["held"])
+            if r["held"] >= HOLD_S and r["lifted"] is None:
+                r["lifted"] = round(now - r["start"], 1)
+        return 0.0
+
+    def _watch_round(self, now):
+        """Its time runs on while the operator is not seen; count why it stopped."""
+        r = self.round
+        if r is None or r["end"] is not None:
+            return
+        if self.arm.state != "LIVE" and r["away"] != self.arm.state:
+            r["away"] = self.arm.state
+            r["stopped" if self.arm.state == "STOPPED" else "lost"] += 1
+        if now - r["start"] >= ROUND_S:
+            r["end"] = now
+            self.arm.pause("time is up")
+
+    def _practice(self, digits, now, dt):
+        high = self._height()
+        fist, let_go = self._grip(now)
         if self.step not in ("lower", "fist", "lift", "open", "done"):
             self._go("lower", now)
         if high is None:
@@ -198,7 +321,7 @@ class Guide:
             if let_go:
                 self._go("done", now)
         elif self.step == "done" and now - self.since >= DONE_S:
-            self._go("lower", now)
+            self._rounds(now)
         return 0.0
 
     def _draw(self, body, digits, progress, now):
@@ -220,4 +343,7 @@ class Guide:
         self.view = SimpleNamespace(
             step=self.step, progress=progress, seconds=self.held, t=now, hand=hand, elbow=elbow, shoulder=shoulder,
             target=target, stats=dict(self.stats), fingers=None if digits is None else list(digits),
-            message=self.note if now - self.note_t < NOTE_S else None)
+            message=self.note if self.practising and now - self.note_t < NOTE_S else None,
+            practising=self.practising, placed=self.placed, rounds=ROUNDS, results=list(self.results),
+            left=None if self.round is None else max(0.0, ROUND_S - ((self.round["end"] or now) - self.round["start"])),
+            time=ROUND_S, age=now - self.since)

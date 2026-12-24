@@ -342,6 +342,39 @@ class SlowShoulderTests(FollowRig):
             self.assertLessEqual(r.m.points(r.state)["palm"][0], REACH + .012, i)
 
 
+class LoadedElbowTests(FollowRig):
+    """2026-12-24 20:49: a raised hand let the elbow hang 4 deg low; it was taken for an obstacle until the end."""
+    def test_it_is_forgotten_once_the_elbow_is_elsewhere(self):
+        r = self.rig()
+        c = r.c
+        c.present, c.goal[3] = dict(r.state), r.state[3] - 44
+        at = r.state[3]
+        c._retreat(3, r.t)
+        self.assertEqual((c.blocked[3], c._bounds(3)[0]), (at, at + 22))
+        for i in range(120):                                   # still there: it stays known
+            r.state[3] = at + 25
+            c.present = dict(r.state)
+            c._forget_blocks(r.t + i * .066)
+        self.assertIn(3, c.blocked)
+        c.present[3] = at + 80
+        c._forget_blocks(r.t + 10)
+        c._forget_blocks(r.t + 12)
+        self.assertIn(3, c.blocked)
+        c._forget_blocks(r.t + 13.1)
+        self.assertEqual((c.blocked, c._bounds(3)[0] < at), ({}, True))
+
+    def test_the_shoulder_and_joint_by_joint_stay_as_they_were(self):
+        r = self.rig()
+        r.c.present, r.c.blocked = {m: v + 500 for m, v in r.state.items()}, {2: r.state[2], 1: r.state[1]}
+        for t in (0, 5, 10):
+            r.c._forget_blocks(t)
+        self.assertEqual(set(r.c.blocked), {1, 2})
+        r.c.follow, r.c.blocked = None, {3: 0}
+        for t in (0, 5, 10):
+            r.c._forget_blocks(t)
+        self.assertIn(3, r.c.blocked)
+
+
 class ReviewTests(FollowRig):
     """Cases found by the review of 2026-12-23."""
 

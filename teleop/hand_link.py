@@ -374,8 +374,7 @@ class MirrorWithHand:
         if self.model is not None and self.hand.sent:      # before that the wrist servo has no power
             self.model.set_hand(self.hand.fingers, self.hand.wrist_value if self.hand.wrist else None)
         if self.guide is not None:
-            if key in (ord("r"), ord("R")):
-                self.guide.new_operator()
+            self.guide.key(key, now)
             self.guide.update(frame, now)
 
     @property

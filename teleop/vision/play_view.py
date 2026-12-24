@@ -6,6 +6,8 @@ import math
 import cv2
 import numpy as np
 
+from play_rounds import draw_round_card
+
 # ---------------------------------------------------------------------------
 # Immutable Layout & Palette Constants (BGR tuples)
 # ---------------------------------------------------------------------------
@@ -163,7 +165,7 @@ STEP_CONFIG = {
     ),
     "done": (
         "Yay, you did it!",
-        "Did it land in the bowl? Go again!",
+        "Practice is over. Now for real!",
         "party",
         "star",
         LEMON_SOFT,
@@ -432,10 +434,10 @@ def _draw_camera_panel(out, g, ui, step, progress, seconds, t, message):
                     cv2.circle(out, (px, py), 2, PEACH, -1, cv2.LINE_AA)
 
     # Hold-class progress ring around g.hand (open center so hand is never blocked)
-    if step in ("sign", "lift", "ready") and hand_px is not None:
+    if (step in ("sign", "lift", "ready") or (step == "next" and progress > 0)) and hand_px is not None:
         hx, hy = hand_px
         ring_r = 56
-        ring_color = MINT if step in ("sign", "lift") else SKY
+        ring_color = SKY if step == "ready" else MINT
         # Subtle white outer halo + soft track
         cv2.circle(out, (hx, hy), ring_r, WHITE, 10, cv2.LINE_AA)
         cv2.circle(out, (hx, hy), ring_r, BORDER_CARD, 6, cv2.LINE_AA)
@@ -577,7 +579,13 @@ def _draw_confetti(out, t):
             cv2.line(out, (cx - dx, cy - dy), (cx + dx, cy + dy), color, 4, cv2.LINE_AA)
 
 
+ROUND_STEPS = ("reset", "next", "go", "judge", "result", "final", "cheer")
+
+
 def _draw_guide_panel(out, g, ui, step, progress, seconds, t, message):
+    if step in ROUND_STEPS:
+        draw_round_card(out, g, ui, step, t)
+        return
     cfg = STEP_CONFIG.get(step, DEFAULT_STEP_CFG)
     title, subtitle, hero_emo, sub_emo, badge_bg, accent, anim, dot_idx = cfg
 
@@ -832,9 +840,9 @@ def _draw_robot_panel(out, g, ui, step):
         st_txt, st_bg, st_ink = "Stopped", CORAL_SOFT, CORAL_DARK
     elif step == "lost":
         st_txt, st_bg, st_ink = "Paused", AMBER_SOFT, AMBER_DARK
-    elif step in ("seat", "pose", "sign"):
+    elif step in ("seat", "pose", "sign", "reset", "next", "judge", "result", "final", "cheer"):
         st_txt, st_bg, st_ink = "Waiting", SKY_SOFT, SKY_DARK
-    elif step in ("ready", "lower", "fist", "lift", "open", "done"):
+    elif step in ("ready", "lower", "fist", "lift", "open", "done", "go"):
         st_txt, st_bg, st_ink = "Active", MINT_SOFT, MINT_DARK
     else:
         st_txt, st_bg, st_ink = "Standby", BG_SUBTLE, INK_SECONDARY
@@ -884,24 +892,15 @@ def _draw_bottom_bar(out, g, ui, fault):
     _draw_card(out, 610, 532, 116, 44, 14, BG_SUBTLE, BORDER_MUTED, 1)
     ui.text(out, "Q  Exit", 668, 561, 19, INK_SECONDARY, weight=700, align="center", width=100)
 
-    # Staff warning banner (prominent whenever g.warn is non-empty)
-    warn = _ascii(_get(g, "warn", None))
+    # What the person at the keyboard must know (g.warn) and may press now (g.keys)
+    warn, keys = _ascii(_get(g, "warn", None)), _ascii(_get(g, "keys", None))
     if warn:
-        wx, wy, ww, wh = 746, 530, 570, 48
-        _draw_card(out, wx, wy, ww, wh, 14, AMBER_SOFT, AMBER, 2)
-        cv2.circle(out, (wx + 26, wy + wh // 2), 13, AMBER, -1, cv2.LINE_AA)
-        ui.text(out, "!", wx + 26, wy + 31, 18, WHITE, weight=800, align="center", width=20)
-        ui.text(
-            out,
-            warn,
-            wx + 48,
-            wy + 31,
-            18,
-            AMBER_DARK,
-            weight=700,
-            align="left",
-            width=ww - 62,
-        )
+        wy, wh, size = (524, 30, 15) if keys else (530, 48, 18)
+        _draw_card(out, 746, wy, 570, wh, min(14, wh // 2), AMBER_SOFT, AMBER, 2)
+        ui.emoji(out, "eyes", 746 + 24, wy + wh // 2, 20)
+        ui.text(out, warn, 746 + 44, wy + wh // 2 + size // 3, size, AMBER_DARK, weight=700, width=510)
+    if keys:
+        ui.text(out, keys, 750, 576 if warn else 561, 17, INK_SECONDARY, weight=700, width=560)
 
     # Small, subtle technical info on far right (recording, clock, fps)
     recording = _safe_bool(_get(g, "recording", False), False)

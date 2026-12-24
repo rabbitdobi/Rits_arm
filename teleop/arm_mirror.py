@@ -125,6 +125,11 @@ FOLLOW_SHARE = 0.7        # part of the way to the target sent per FRAME_S
 FOLLOW_MIX = 0.5          # weight of the newest reading (SMOOTHING, joint by joint)
 LIFT_LEAD = int(9 * 4096 / 360)  # following the hand, the shoulder may be sent this far above where it is
 RECOVER_REACH_M = 0.02    # from outside two limits at once the palm may go this much further out on its way back
+# Following the hand, elbow and wrist lag by their load too: raised and stretched, the elbow hung 4 deg low for a
+# second (2026-12-24 20:49) and could not go there again for the rest of the run. The table is known from the
+# model, so what stopped them is forgotten once they have been away from it for a while; if it is still there it
+# is found again.
+FORGET_S, FORGET_COUNTS = 3.0, int(5 * 4096 / 360)
 STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
 SHOULDER_DOWN_DEG = 15.0  # optional max shoulder travel downward from the start (--shoulder-down-deg)
 # The upper arm meets the board at ID 002 ~817-825 counts (bench 2026-12-16 and 12-18). The
@@ -682,6 +687,7 @@ class MirrorControl:
         # STALL_COUNTS: scale the threshold down with them.
         self.stall_counts = min(STALL_COUNTS, int(1.5 * self.max_step))
         self.blocked = {}               # motor -> position where it was found stuck
+        self.block_left = {}            # motor -> since when it is away from there
         self.lift = None                # shoulder too heavy to go higher: dict(at, cap)
         self.volts = None               # lowest motor voltage in the last reading
         self.volt_low = 0               # readings in a row below VOLT_HOLD
@@ -742,6 +748,13 @@ class MirrorControl:
         """Beginner mode: the operator gave the sign. Only a waiting arm takes it, and only for a while."""
         if self.state == "WAIT":
             self.go, self.go_until = True, until
+
+    def pause(self, reason):
+        """Hold the arm where it is until the next start (guide.py: between two rounds)."""
+        if self.state == "LIVE":
+            self._hold_here()
+            self.steady = []
+            self._set("WAIT", reason)
 
     def _positions(self):
         positions = self.bus.fast_positions()
@@ -915,6 +928,7 @@ class MirrorControl:
         The shoulder pushing upward is handled by _check_lift instead.
         """
         self._track_effort(now)
+        self._forget_blocks(now)
         for m in self.joints:
             gap = self.goal[m] - self.present[m]
             # Retry a lost retreat only while the lag is small. Never reissue a
@@ -945,6 +959,16 @@ class MirrorControl:
             self._retreat(m, now)
             if self.fault:
                 return
+
+    def _forget_blocks(self, now):
+        for m in (3, 4):
+            if self.follow is None or m not in self.blocked:
+                self.block_left.pop(m, None)
+            elif abs(self.present[m] - self.blocked[m]) < FORGET_COUNTS:
+                self.block_left.pop(m, None)
+            elif now - self.block_left.setdefault(m, now) >= FORGET_S:
+                self.floor[m], self.ceiling[m] = -(1 << 31), 1 << 31      # as at the start; only 2 has a floor
+                del self.blocked[m], self.block_left[m]
 
     def _track_effort(self, now):
         current = ((self.telemetry or {}).get(2) or {}).get("current_ma")
