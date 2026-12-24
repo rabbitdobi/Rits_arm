@@ -26,6 +26,10 @@ FARTHEST_M = 4.0                  # the D455 sometimes sends whole frames of 65.
 NEAREST_M = 0.08                  # a wrist nearer to the shoulder has no direction
 UPPER_M, FORE_M = 0.28, 0.25      # an average adult's arm; an error only changes the scale a little
 SCALE = 0.8                       # robot centimetres per operator centimetre (0.6 until 2026-12-24)
+# From the sponge to the bowl the palm goes 30 cm sideways, 38 cm for the hand: past the own face, and in the second
+# round of 2026-12-24 22:16 the base turned to 19 deg where the bowl was at 40. So the hand's way to that side, from
+# its place at the start, counts this much more. The side of the sponge stays as it is: there the hand must aim.
+WIDE = 1.8
 INSIDE = 0.003                    # stay this far inside the model's limits
 MIDDLE = (0.295, 0.16)            # palm out and up, allowed with a level hand in every shape
 TILT = math.radians(35)           # the hand points up by this much more ...
@@ -45,6 +49,7 @@ ROPE_M = 0.005                    # robot palm
 REST_MIX = 0.5                    # weight of the newest place of a resting hand
 # No running ahead of a moving hand to make up for the motors' delay (tried 2026-12-24, 19:20 to 20:00): the
 # noise of the camera ran ahead too, and the fingertips shook twice as much, 0.9 instead of 0.46 cm.
+RISE_OUT_M = 0.32                 # going home it rises this far out at most: at the limit of its reach it cannot
 SLIP = 0.10                       # at most this fast (robot m/s): a short wrong reading shifts little
 
 # The height keeps its place. Every push down at the table used to raise it for good: by 23 cm in the three rounds
@@ -64,6 +69,9 @@ LATE_S = 0.3                      # fingers not seen this long: the jump may hav
 JUMP_M, JUMP_SIDE_M = 0.10, 0.03  # robot palm: at most this much is made up for (the jump is mostly in depth, towards
                                   # the camera); more is a real movement
 GIVE_BACK = 0.05                  # robot palm, m/s
+# With 10 cm made up for, the palm stayed far out for the whole way to the bowl, where the base hardly turns. Once the
+# fist is this much higher than it was, it has hold of the sponge: then this share of the hand's way is given back.
+LIFTED_M, CARRY_BACK = 0.03, 0.3
 
 
 def tilt(up):
@@ -161,6 +169,7 @@ class Grasp:
         self.at = self.sure = (0.0, 0.0)      # the last place; the last one with the fingers seen as before
         self.age = math.inf           # of `sure`
         self.unsure = False
+        self.last, self.low = None, math.inf  # the measured place before; the lowest one of this fist
 
     def lost(self):
         """Not seen for a while: the hand may have opened or closed, and is somewhere else."""
@@ -172,7 +181,7 @@ class Grasp:
             if fingers > OPENING or fingers < SHUT:
                 self.shut = fingers < SHUT
         elif fingers > OPENING if self.shut else fingers < CLOSING:
-            self.shut = not self.shut
+            self.shut, self.low = not self.shut, math.inf
             if not self.unsure:
                 self.left = max(0.0, min(CHANGE_S, BUSY_S - self.busy))
                 if self.age <= LATE_S:
@@ -191,10 +200,15 @@ class Grasp:
             away, side = self.at[0] - moved[0], self.at[1] - moved[1]
             self.extra = (max(0.0 if self.shut else -JUMP_M, min(JUMP_M, away)),      # a fist never seems further out
                           max(-JUMP_SIDE_M, min(JUMP_SIDE_M, side)))
-        elif not self.shut or (fingers is not None and fingers >= CLOSING):
-            size = math.hypot(*self.extra)
-            part = max(0.0, 1 - GIVE_BACK * dt / max(size, 1e-9))
+        else:
+            give = 0.0
+            if not self.shut or (fingers is not None and fingers >= CLOSING):
+                give = GIVE_BACK * dt
+            elif self.last is not None and moved[2] > self.low + LIFTED_M:
+                give = CARRY_BACK * math.dist(moved, self.last)
+            part = max(0.0, 1 - give / max(math.hypot(*self.extra), 1e-9))
             self.extra = self.extra[0] * part, self.extra[1] * part
+        self.last, self.low = moved, min(self.low, moved[2])
         self.at = moved[0] + self.extra[0], moved[1] + self.extra[1]
         if self.shut is not None and fingers is not None and (fingers < CLOSING if self.shut else fingers > OPENING):
             self.sure, self.age = self.at, 0.0
@@ -247,9 +261,11 @@ class HandFollow:
         return pose is not None and all(abs(pose[m] - start[m]) <= START_COUNTS for m in pose)
 
     def over(self, pose, up):
-        """IDs 2-4 for the palm above the place it has in `pose`, at least `up` high, or None."""
+        """IDs 2-4 for the palm above the place it has in `pose`, at least `up` high, or None.
+
+        From far out it comes nearer."""
         out, now = self.model.points(pose)["palm"]
-        return self.reachable(out, max(up, now), self._pitch(pose))
+        return self.reachable(min(out, RISE_OUT_M), max(up, now), self._pitch(pose))
 
     def _pitch(self, start):
         """The pitch of a level hand, from the first start: at a later one (R) the hand may be tilted."""
@@ -264,7 +280,8 @@ class HandFollow:
         turn = first if now["base"] is None else now["base"]
         x0, y0, z0 = hand_at(first or 0.0, zero["shoulder"], zero["elbow"])
         x, y, z = hand_at(turn or 0.0, now["shoulder"], now["elbow"])
-        moved = self.grasp(tuple(self.scale * d for d in (x - x0, y - y0, z - z0)), fingers, dt)
+        side = (y - y0) * (WIDE if y > y0 else 1.0)
+        moved = self.grasp(tuple(self.scale * d for d in (x - x0, side, z - z0)), fingers, dt)
         self._watch(moved, dt)
         before = self.last[2]
         self.last = moved = self._steady(moved, dt)

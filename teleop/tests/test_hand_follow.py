@@ -13,7 +13,7 @@ import linux_teleop
 from arm_mirror import AngleFilter, MirrorControl
 from arm_model import BENCH, CLEAR, GOOD_START, REACH, TURN, ArmModel
 from hand_link import HandLink, MirrorWithHand
-from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, ROPE_M, JUMP_M, JUMP_SIDE_M, SCALE, Grasp, HandFollow, HandPlace, hand_at, tilt
+from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, ROPE_M, JUMP_M, JUMP_SIDE_M, SCALE, WIDE, Grasp, HandFollow, HandPlace, hand_at, tilt
 from test_arm_mirror import IdentityElbow, Rig, hide_wrist, world
 
 START = {1: 1450, **GOOD_START}
@@ -112,7 +112,7 @@ class GeometryTests(unittest.TestCase):
             before = follow.target(START, zero, near)
         for _ in range(20):                                        # moved, then still
             after = follow.target(START, zero, dict(near, base=10))
-        side = SCALE * hand_at(10, 0, 120)[1]
+        side = WIDE * SCALE * hand_at(10, 0, 120)[1]
         self.assertAlmostEqual(palm(after)[1] - palm(before)[1], side, delta=.003)
 
     def test_a_start_it_cannot_keep_is_not_a_good_start(self):
@@ -199,7 +199,7 @@ class FollowTests(FollowRig):
         start = palm(START)
         for name, move, want in (("up", dict(up=.08), (0, 0, .08)), ("down", dict(up=-.08), (0, 0, -.08)),
                                  ("away", dict(away=.05), (.05, 0, 0)), ("nearer", dict(away=-.05), (-.05, 0, 0)),
-                                 ("side", dict(side=.10), (0, .10, 0)), ("other side", dict(side=-.10), (0, -.10, 0))):
+                                 ("side", dict(side=.10), (0, .10 * WIDE, 0)), ("other side", dict(side=-.10), (0, -.10, 0))):
             with self.subTest(name):
                 r = self.rig()
                 r.run([moved_to(**{k: v * i / 12 for k, v in move.items()}) for i in range(13)]
@@ -393,8 +393,33 @@ class GraspTests(FollowRig):
         before = palm(r.state)
         r.run([self.hand(5, away=-.08, side=.01 * min(i, 10), up=.01 * min(i, 8)) for i in range(40)], dt=.07)
         got = [b - a for a, b in zip(before, palm(r.state))]
-        self.assertAlmostEqual(got[1], SCALE * .10, delta=.015)
+        self.assertAlmostEqual(got[1], WIDE * SCALE * .10, delta=.015)
         self.assertAlmostEqual(got[2], SCALE * .08, delta=.015)
+
+    def test_from_the_sponge_to_the_bowl(self):
+        # 2026-12-24 22:16, second round: 30 cm to the other side with the sponge, and the base stopped at 19 deg.
+        r = self.rig()
+        r.run([self.hand(170, away=.02 * i / 15, side=-.18 * i / 15, up=-.03 * i / 15) for i in range(16)]
+              + [self.hand(170, away=.02, side=-.18, up=-.03)] * 10, dt=.07)
+        r.run([self.hand(5, away=-.06, side=-.18, up=-.03)] * 12, dt=.07)
+        self.assertLess(r.state[1], START[1] - 200)
+        r.run([self.hand(5, away=-.06, side=-.18, up=-.03 + .01 * i) for i in range(14)], dt=.07)
+        r.run([self.hand(5, away=-.06, side=-.18 + .30 * i / 20, up=.10) for i in range(21)]
+              + [self.hand(5, away=-.06, side=.12, up=.10)] * 8, dt=.07)
+        self.assertGreater((r.state[1] - START[1]) * 360 / 4096, 30)
+
+    def test_what_was_made_up_for_stays_until_the_fist_is_lifted(self):
+        grasp = Grasp()
+        grasp((0, 0, .1), 170, .066)
+        for _ in range(12):
+            grasp((-.08, 0, .1), 5, .066)
+        for i in range(40):                                                     # to and fro on the table
+            place = grasp((-.08, .01 * (i % 2), .1), 5, .066)
+        self.assertAlmostEqual(place[0], 0)
+        for i in range(31):                                                     # lifted and carried
+            place = grasp((-.08, .01 * i, .1 + .002 * i), 5, .066)
+        self.assertLess(place[0], -.02)
+        self.assertGreater(place[0], -.08)
 
     def test_the_height_follows_at_once(self):
         r = self.rig()
