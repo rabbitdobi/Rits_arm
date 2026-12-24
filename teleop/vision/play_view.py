@@ -6,7 +6,7 @@ import math
 import cv2
 import numpy as np
 
-from play_rounds import draw_round_card
+from play_rounds import BUTTONS, draw_button, draw_round_card
 
 # ---------------------------------------------------------------------------
 # Immutable Layout & Palette Constants (BGR tuples)
@@ -24,6 +24,11 @@ ROB_IMG_Y = ROB_Y + ROB_HDR_H  # 60
 ROB_IMG_H = 440
 
 BAR_X, BAR_Y, BAR_W, BAR_H = 20, 518, 1584, 72
+
+# Buttons for the mouse: the key each one stands for, and its place
+BAR_BUTTONS = {"s": (34, 528, 180, 52), "g": (230, 528, 158, 52), "r": (402, 528, 194, 52), "q": (610, 528, 116, 52)}
+SKIP = (746, 528, 220, 52)                 # key T, during the practice
+RESUME = (GUIDE_CX - 200, GUIDE_Y + 396, 400, 68)      # key G, after a stop
 
 # Core surfaces & text (BGR)
 BG_WIN = (251, 248, 246)        # #F6F8FB soft cool white canvas
@@ -185,7 +190,7 @@ STEP_CONFIG = {
     ),
     "stopped": (
         "Robot stopped",
-        "Ask staff to press G to go on",
+        "It goes on when you press Resume",
         "stop",
         "robot",
         CORAL_SOFT,
@@ -579,7 +584,7 @@ def _draw_confetti(out, t):
             cv2.line(out, (cx - dx, cy - dy), (cx + dx, cy + dy), color, 4, cv2.LINE_AA)
 
 
-ROUND_STEPS = ("reset", "next", "go", "judge", "result", "final", "cheer")
+ROUND_STEPS = ("home", "reset", "next", "go", "judge", "result", "final", "cheer")
 
 
 def _draw_guide_panel(out, g, ui, step, progress, seconds, t, message):
@@ -762,18 +767,7 @@ def _draw_guide_panel(out, g, ui, step, progress, seconds, t, message):
         px = GUIDE_CX - pw // 2
         py = GUIDE_Y + 402
         if step == "stopped":
-            _draw_card(out, px, py, pw, ph, 16, CORAL_SOFT, CORAL_LIGHT, 1)
-            ui.text(
-                out,
-                "The robot is holding still",
-                GUIDE_CX,
-                py + 31,
-                20,
-                CORAL_DARK,
-                weight=700,
-                align="center",
-                width=pw - 28,
-            )
+            draw_button(out, ui, RESUME, "Resume", "G", style="main")
         else:
             _draw_card(out, px, py, pw, ph, 16, AMBER_SOFT, AMBER_BORDER, 1)
             ui.text(
@@ -842,7 +836,7 @@ def _draw_robot_panel(out, g, ui, step):
         st_txt, st_bg, st_ink = "Paused", AMBER_SOFT, AMBER_DARK
     elif step in ("seat", "pose", "sign", "reset", "next", "judge", "result", "final", "cheer"):
         st_txt, st_bg, st_ink = "Waiting", SKY_SOFT, SKY_DARK
-    elif step in ("ready", "lower", "fist", "lift", "open", "done", "go"):
+    elif step in ("ready", "lower", "fist", "lift", "open", "done", "go", "home"):
         st_txt, st_bg, st_ink = "Active", MINT_SOFT, MINT_DARK
     else:
         st_txt, st_bg, st_ink = "Standby", BG_SUBTLE, INK_SECONDARY
@@ -862,6 +856,19 @@ def _draw_robot_panel(out, g, ui, step):
         align="center",
         width=pw - 12,
     )
+
+
+def _skips(g):
+    return _get(g, "practising", False) is True and _ascii(_get(g, "step", "")).lower() not in ("stopped", "home", "")
+
+
+def buttons(g):
+    """{key: (x, y, w, h)} of everything that can be pressed now; hand_link.py asks for it on a click."""
+    step = _ascii(_get(g, "step", "")).lower()
+    now = {**BAR_BUTTONS, **({"t": SKIP} if _skips(g) else {}), **BUTTONS.get(step, {})}
+    if step == "stopped":
+        now["G"] = RESUME                     # beside the small one in the bar
+    return now
 
 
 def _draw_bottom_bar(out, g, ui, fault):
@@ -892,15 +899,16 @@ def _draw_bottom_bar(out, g, ui, fault):
     _draw_card(out, 610, 532, 116, 44, 14, BG_SUBTLE, BORDER_MUTED, 1)
     ui.text(out, "Q  Exit", 668, 561, 19, INK_SECONDARY, weight=700, align="center", width=100)
 
-    # What the person at the keyboard must know (g.warn) and may press now (g.keys)
-    warn, keys = _ascii(_get(g, "warn", None)), _ascii(_get(g, "keys", None))
+    # What the staff must know (g.warn)
+    warn = _ascii(_get(g, "warn", None))
+    x, w = 746, 570
+    if _skips(g):
+        draw_button(out, ui, SKIP, "Skip practice", "T", style="quiet")
+        x, w = SKIP[0] + SKIP[2] + 14, w - SKIP[2] - 14
     if warn:
-        wy, wh, size = (524, 30, 15) if keys else (530, 48, 18)
-        _draw_card(out, 746, wy, 570, wh, min(14, wh // 2), AMBER_SOFT, AMBER, 2)
-        ui.emoji(out, "eyes", 746 + 24, wy + wh // 2, 20)
-        ui.text(out, warn, 746 + 44, wy + wh // 2 + size // 3, size, AMBER_DARK, weight=700, width=510)
-    if keys:
-        ui.text(out, keys, 750, 576 if warn else 561, 17, INK_SECONDARY, weight=700, width=560)
+        _draw_card(out, x, 530, w, 48, 14, AMBER_SOFT, AMBER, 2)
+        ui.emoji(out, "eyes", x + 24, 554, 20)
+        ui.text(out, warn, x + 44, 560, 18, AMBER_DARK, weight=700, width=w - 60)
 
     # Small, subtle technical info on far right (recording, clock, fps)
     recording = _safe_bool(_get(g, "recording", False), False)

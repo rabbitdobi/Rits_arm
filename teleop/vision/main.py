@@ -366,6 +366,7 @@ def run(args, live=None):
             print(f"Auto-save/end after {args.max_frames} processed frames; the preview will close normally.", file=sys.stderr)
         show_stabilized = True
         mirror_view_index = 0
+        clicks = False                # the window tells where the mouse was pressed
         dashboard = args.right_arm_only and args.arm_tracking and live is not None
         if dashboard:
             from dashboard_thread import DashboardThread, notice
@@ -585,6 +586,12 @@ def run(args, live=None):
                     cv2.imshow(window_title, display)
                 key = cv2.waitKey(1) & 0xFF
                 laps.lap("show")
+                if hasattr(live, "typed"):
+                    if display is not None and not clicks:
+                        clicks = True
+                        cv2.setMouseCallback(window_title, lambda event, x, y, flags, data:
+                                             event == cv2.EVENT_LBUTTONDOWN and live.click(x, y))
+                    key = live.typed(key)     # on the welcome page Q is a letter; Esc still ends it
                 if key in (ord("q"), 27):
                     stop_reason = "user_exit"
                     break

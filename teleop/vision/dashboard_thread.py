@@ -133,7 +133,9 @@ class DashboardThread:
                     self.drawn += 1
                     self.waiting_since = None if self.job is None else time.monotonic()
                     self.condition.notify_all()
-                if self.recording:
+                # Nobody is filmed before they agreed to it on the welcome page.
+                asked = getattr(job["live"].guide_view, "step", None) == "welcome"
+                if self.recording and not asked:
                     try:
                         if recorder is None:
                             height, width = picture.shape[:2]

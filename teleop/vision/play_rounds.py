@@ -18,6 +18,7 @@ BG_CARD = (255, 255, 255)       # #FFFFFF
 BG_SUBTLE = (249, 245, 241)     # #F1F5F9
 BORDER_CARD = (240, 232, 226)   # #E2E8F0
 BORDER_MUTED = (225, 213, 203)  # #CBD5E1
+NEUTRAL_EDGE = (196, 182, 170)  # #AAB6C4
 
 INK_PRIMARY = (59, 41, 30)      # #1E293B
 INK_SECONDARY = (105, 85, 71)   # #475569
@@ -27,11 +28,16 @@ WHITE = (255, 255, 255)
 MINT = (129, 185, 16)           # #10B981
 MINT_SOFT = (231, 252, 220)     # #DCFCE7
 MINT_BORDER = (206, 227, 167)   # #A7E3CE
+MINT_EDGE = (86, 146, 12)       # #0C9256
 MINT_DARK = (61, 128, 21)       # #15803D
+
+BTN_MAIN_FILL = (67, 126, 15)   # #0F7E43
+BTN_MAIN_EDGE = (48, 92, 10)    # #0A5C30
 
 SKY = (233, 165, 14)            # #0EA5E9
 SKY_SOFT = (254, 242, 224)      # #E0F2FE
 SKY_BORDER = (251, 217, 182)    # #B6D9FB
+SKY_EDGE = (188, 126, 8)        # #087EBC
 SKY_DARK = (161, 105, 3)        # #0369A1
 
 PEACH = (22, 115, 249)          # #F97316
@@ -41,6 +47,7 @@ PEACH_DARK = (12, 65, 194)      # #C2410C
 AMBER = (6, 119, 217)           # #D97706
 AMBER_SOFT = (199, 243, 254)    # #FEF3C7
 AMBER_BORDER = (77, 211, 252)   # #FCD34D
+AMBER_EDGE = (12, 96, 180)      # #B4600C
 AMBER_DARK = (15, 53, 120)      # #78350F
 
 CORAL = (32, 45, 217)           # #D92D20
@@ -56,6 +63,32 @@ HAND_YELLOW = (62, 212, 255)    # #FFD43E
 HAND_LIGHT = (132, 234, 255)    # #FFEA84
 HAND_SHADE = (34, 178, 245)     # #F5B222
 HAND_OUTLINE = (18, 118, 198)   # #C67612
+
+# Button hit rectangles in WINDOW pixels (strictly inside CARD_X..CARD_X+CARD_W-1, CARD_Y..CARD_Y+CARD_H-1)
+_FINAL_BUTTONS = {
+    "r": (712, 404, 264, 66),
+    "c": (992, 404, 240, 66),
+}
+
+BUTTONS = {
+    "go": {
+        "e": (842, 412, 260, 52),
+    },
+    "judge": {
+        "2": (712, 180, 520, 86),
+        "1": (712, 282, 520, 86),
+        "0": (712, 384, 520, 86),
+    },
+    "reset": {
+        "p": (742, 278, 460, 68),
+        "c": (812, 362, 320, 50),
+    },
+    "next": {},
+    "home": {},
+    "result": {},
+    "final": dict(_FINAL_BUTTONS),
+    "cheer": dict(_FINAL_BUTTONS),
+}
 
 # Result visual metadata: (emoji, soft_bg, border, dark_ink, short_label)
 OUTCOME_META = {
@@ -129,12 +162,18 @@ def _safe_int(val, default=0):
     return int(round(f))
 
 
-def _is_valid_canvas(img):
+def _is_valid_image(img):
     return (
         isinstance(img, np.ndarray)
         and img.ndim == 3
         and img.dtype == np.uint8
         and img.shape[2] == 3
+    )
+
+
+def _is_valid_canvas(img):
+    return (
+        _is_valid_image(img)
         and img.shape[0] >= CARD_Y + CARD_H
         and img.shape[1] >= CARD_X + CARD_W
     )
@@ -160,7 +199,7 @@ def _round_facts(g):
 
 
 def _ui_text(ui, img, s, x, y, size, color, weight=600, align="center", width=None):
-    ui.text(img, str(s), int(round(x)), int(round(y)), int(round(size)), color,
+    ui.text(img, str(s), int(round(x)), int(round(y)), max(20, int(round(size))), color,
             weight=int(weight), align=align, width=None if width is None else int(round(width)))
 
 
@@ -251,11 +290,157 @@ def _draw_capsule(out, p1, p2, r, color):
 
 
 # ---------------------------------------------------------------------------
+# Pressable Button with Key Cap (used here and imported by other screens)
+# ---------------------------------------------------------------------------
+def _button_palette(style, key_str, emoji_name):
+    """Return (face, edge, border, text_ink, cap_face, cap_edge, cap_border, cap_ink)."""
+    if style == "quiet":
+        return (
+            WHITE, NEUTRAL_EDGE, BORDER_MUTED, INK_PRIMARY,
+            BG_SUBTLE, NEUTRAL_EDGE, BORDER_MUTED, INK_PRIMARY,
+        )
+    if style == "choice":
+        if emoji_name == "star" or key_str == "2":
+            return (
+                LEMON_SOFT, AMBER_EDGE, AMBER, AMBER_DARK,
+                WHITE, AMBER_EDGE, AMBER, AMBER_DARK,
+            )
+        if emoji_name == "muscle" or key_str == "1":
+            return (
+                MINT_SOFT, MINT_EDGE, MINT, MINT_DARK,
+                WHITE, MINT_EDGE, MINT, MINT_DARK,
+            )
+        if emoji_name == "wave" or key_str == "0":
+            return (
+                BG_SUBTLE, NEUTRAL_EDGE, BORDER_MUTED, INK_PRIMARY,
+                WHITE, NEUTRAL_EDGE, BORDER_MUTED, INK_PRIMARY,
+            )
+        return (
+            SKY_SOFT, SKY_EDGE, SKY, SKY_DARK,
+            WHITE, SKY_EDGE, SKY, SKY_DARK,
+        )
+    return (
+        BTN_MAIN_FILL, BTN_MAIN_EDGE, None, WHITE,
+        MINT_SOFT, BTN_MAIN_EDGE, BTN_MAIN_EDGE, BTN_MAIN_EDGE,
+    )
+
+
+def _draw_key_cap(out, ui, kx, ky, kw, kh, key_str, cap_face, cap_edge, cap_border, cap_ink):
+    cr = min(10, max(6, kh // 4))
+    clip = 2
+    _fill_rounded_rect(out, kx, ky, kw, kh, cr, cap_edge)
+    _fill_rounded_rect(out, kx, ky, kw, kh - clip, cr, cap_face)
+    if cap_border is not None:
+        _stroke_rounded_rect(out, kx, ky, kw, kh - clip, cr, cap_border, 1)
+    kfs = 20 if kh < 40 else 22
+    kcy = ky + (kh - clip) // 2
+    _ui_text(ui, out, key_str, kx + kw // 2, kcy + int(round(kfs * 0.34)), kfs,
+             cap_ink, weight=900, align="center", width=kw - 6)
+
+
+def draw_button(out, ui, rect, label, key, style="main", emoji=None):
+    """Draw a pressable rounded button with a flat darker bottom edge and keyboard key cap."""
+    if not _is_valid_image(out) or ui is None:
+        return
+    if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+        return
+    fx = _safe_float(rect[0], None)
+    fy = _safe_float(rect[1], None)
+    fw = _safe_float(rect[2], None)
+    fh_raw = _safe_float(rect[3], None)
+    if fx is None or fy is None or fw is None or fh_raw is None:
+        return
+    x, y = int(round(fx)), int(round(fy))
+    w, h = int(round(fw)), int(round(fh_raw))
+    if w <= 0 or h <= 0:
+        return
+
+    style_key = style if style in ("main", "quiet", "choice") else "main"
+    label_str = "" if label is None else str(label)
+    key_str = "" if key is None else str(key).strip().upper()
+    emoji_name = emoji if isinstance(emoji, str) and emoji else None
+
+    face, edge, border, ink, cap_face, cap_edge, cap_border, cap_ink = _button_palette(
+        style_key, key_str, emoji_name
+    )
+
+    lip = 4 if h < 60 else 6
+    fh = max(1, h - lip)
+    r = min(18, max(10, h // 4))
+    face_r = min(r, fh // 2)
+
+    # Pressable body: darker bottom lip + crisp upper face inside exact rect
+    _fill_rounded_rect(out, x, y, w, h, r, edge)
+    _fill_rounded_rect(out, x, y, w, fh, face_r, face)
+    if border is not None:
+        _stroke_rounded_rect(out, x + 1, y + 1, w - 2, fh - 2, max(0, face_r - 1), border, 2)
+
+    # Tall vertical card layout (if a caller passes a tall button)
+    if h >= 140 and h > w:
+        cx = x + w // 2
+        if emoji_name is not None:
+            esz = min(84, max(36, int(round(w * 0.46))))
+            _ui_emoji(ui, out, emoji_name, cx, y + int(round(fh * 0.30)), esz)
+        lbl_y = y + int(round(fh * (0.63 if emoji_name else 0.46)))
+        tw = max(40, w - 20)
+        fit_fs = int(tw / max(1.0, len(label_str) * 0.62)) if label_str else 24
+        fs = max(20, min(26, fit_fs))
+        if label_str:
+            _ui_text(ui, out, label_str, cx, lbl_y, fs, ink, weight=800, align="center", width=tw)
+        if key_str:
+            kh = 36
+            kw = max(38, len(key_str) * 14 + 18)
+            _draw_key_cap(out, ui, cx - kw // 2, y + fh - kh - 14, kw, kh,
+                          key_str, cap_face, cap_edge, cap_border, cap_ink)
+        return
+
+    # Standard horizontal button layout (works cleanly for 200x52 and larger)
+    fcy = y + fh // 2
+    pad_x = min(20, max(12, h // 4))
+
+    # Right-side keyboard key cap
+    right_bound = x + w - pad_x
+    if key_str:
+        kh = min(44, max(30, fh - 16))
+        kw = max(kh, len(key_str) * 14 + 18)
+        kx = x + w - pad_x - kw
+        ky = fcy - kh // 2
+        _draw_key_cap(out, ui, kx, ky, kw, kh, key_str, cap_face, cap_edge, cap_border, cap_ink)
+        right_bound = kx - 10
+
+    # Optional left-side emoji
+    left_bound = x + pad_x
+    if emoji_name is not None:
+        esz = min(56, max(28, int(round(fh * 0.68))))
+        ecx = x + pad_x + esz // 2 + 4
+        _ui_emoji(ui, out, emoji_name, ecx, fcy, esz)
+        left_bound = ecx + esz // 2 + 16
+
+    # Label text (always >= 20 px, fits cleanly in remaining width)
+    if label_str:
+        tw = max(40, right_bound - left_bound)
+        base_fs = min(30, max(20, int(round(fh * 0.38))))
+        if style_key == "quiet":
+            base_fs = min(base_fs, 22)
+        fit_fs = int(tw / max(1.0, len(label_str) * 0.62))
+        fs = max(20, min(base_fs, fit_fs))
+        ty = fcy + int(round(fs * 0.34))
+        weight = 800 if style_key != "quiet" else 700
+        if emoji_name is not None:
+            _ui_text(ui, out, label_str, left_bound, ty, fs, ink,
+                     weight=weight, align="left", width=tw)
+        else:
+            tcx = (left_bound + right_bound) // 2
+            _ui_text(ui, out, label_str, tcx, ty, fs, ink,
+                     weight=weight, align="center", width=tw)
+
+
+# ---------------------------------------------------------------------------
 # Custom Cute Emoji-Style Rock Sign (Index + Pinky Up, Thumb Across)
 # ---------------------------------------------------------------------------
 def draw_rock_sign(out, cx, cy, h, angle=0.0):
     """Draw a cute, clean emoji-yellow rock hand centered at (cx, cy) with height h."""
-    if not (isinstance(out, np.ndarray) and out.ndim == 3 and out.dtype == np.uint8 and out.shape[2] == 3):
+    if not _is_valid_image(out):
         return
     cx = _safe_float(cx, None)
     cy = _safe_float(cy, None)
@@ -380,15 +565,17 @@ def _pop_scale(age):
 
 
 def _draw_score_strip(out, ui, results, rounds, cy, active_idx=None,
-                      active_style="mint", pop_idx=None, pop_s=1.0):
+                      active_style="mint", pop_idx=None, pop_s=1.0, compact=False):
     max_span = CARD_W - 64
     if rounds <= 3:
-        r_base, gap = 27, 88
+        r_base = 23 if compact else 26
+        gap = 82 if compact else 88
     elif rounds <= 5:
-        r_base, gap = 24, 72
+        r_base = 21 if compact else 24
+        gap = 68 if compact else 72
     else:
         gap = max(46, max_span // rounds)
-        r_base = min(22, max(16, gap // 2 - 4))
+        r_base = min(21 if compact else 22, max(16, gap // 2 - 4))
     start_x = CARD_CX - (rounds - 1) * gap // 2
 
     for i in range(rounds):
@@ -412,9 +599,9 @@ def _draw_score_strip(out, ui, results, rounds, cy, active_idx=None,
                 fill, ring, ink = BG_SUBTLE, BORDER_MUTED, INK_MUTED
             cv2.circle(out, (x, y), r, fill, -1, cv2.LINE_AA)
             cv2.circle(out, (x, y), r, ring, 2, cv2.LINE_AA)
-            num_sz = max(18, int(round(r * 0.85)))
+            num_sz = max(20, int(round(r * 0.85)))
             _ui_text(ui, out, str(i + 1), x, y + num_sz // 3, num_sz, ink,
-                     weight=800, align="center", width=r * 2 - 6)
+                     weight=800, align="center", width=r * 2 - 4)
 
 
 def _score_sentence(results, rounds, with_thanks=False):
@@ -432,7 +619,7 @@ def _score_sentence(results, rounds, with_thanks=False):
 
 
 # ---------------------------------------------------------------------------
-# Screen 1: "next" — Waiting for the V sign (V is the hero)
+# Screen 1: "next" - Waiting for the V sign (V is the hero)
 # ---------------------------------------------------------------------------
 def _draw_next(out, g, ui, t):
     results, rounds = _round_facts(g)
@@ -496,17 +683,17 @@ def _draw_next(out, g, ui, t):
 
 
 # ---------------------------------------------------------------------------
-# Screen 2: "go" — Calm glanceable timer + visual sponge -> bowl goal
+# Screen 2: "go" - Calm glanceable timer + sponge -> bowl + quiet End round
 # ---------------------------------------------------------------------------
 def _draw_goal_visual(out, ui, cx, cy, t, arrow_color):
-    bw, bh = 312, 92
+    bw, bh = 312, 80
     bx = int(round(cx - bw // 2))
     by = int(round(cy - bh // 2))
-    _draw_card(out, bx, by, bw, bh, 24, BG_SUBTLE, BORDER_CARD, 1)
+    _draw_card(out, bx, by, bw, bh, 22, BG_SUBTLE, BORDER_CARD, 1)
 
     dy = int(round(2.0 * math.sin(t * 1.5)))
-    _ui_emoji(ui, out, "sponge", cx - 86, cy + dy, 62)
-    _ui_emoji(ui, out, "bowl", cx + 86, cy, 66)
+    _ui_emoji(ui, out, "sponge", cx - 86, cy + dy, 56)
+    _ui_emoji(ui, out, "bowl", cx + 86, cy, 60)
 
     # Clean vector arrow pointing from sponge to bowl
     dx = int(round(2.0 * math.sin(t * 1.5)))
@@ -523,19 +710,20 @@ def _draw_go(out, g, ui, t):
     cur_round = min(rounds, len(results) + 1)
     age = max(0.0, _safe_float(_get(g, "age", 99.0), 99.0))
     left = max(0.0, min(3599.0, _safe_float(_get(g, "left", 0.0), 0.0)))
-    whole = max(1.0, _safe_float(_get(g, "time", 90.0), 90.0))
+    whole = max(1.0, _safe_float(_get(g, "time", 60.0), 60.0))
 
     if age < 1.2:
         _draw_card(out, CARD_X, CARD_Y, CARD_W, CARD_H, CARD_R, BG_CARD, MINT_BORDER, 2)
         _draw_pill(out, ui, "Round {} of {}".format(cur_round, rounds),
-                   CARD_CX, CARD_Y + 38, MINT_SOFT, MINT_BORDER, MINT_DARK)
+                   CARD_CX, CARD_Y + 34, MINT_SOFT, MINT_BORDER, MINT_DARK)
         s = _pop_scale(age)
-        r = int(round(112 * s))
-        cv2.circle(out, (CARD_CX, CARD_Y + 202), r, MINT_SOFT, -1, cv2.LINE_AA)
-        cv2.circle(out, (CARD_CX, CARD_Y + 202), r, MINT_BORDER, 2, cv2.LINE_AA)
-        _ui_text(ui, out, "Go!", CARD_CX, CARD_Y + 238, int(round(108 * min(1.06, s))),
+        r = min(104, int(round(94 * s)))
+        cv2.circle(out, (CARD_CX, CARD_Y + 166), r, MINT_SOFT, -1, cv2.LINE_AA)
+        cv2.circle(out, (CARD_CX, CARD_Y + 166), r, MINT_BORDER, 2, cv2.LINE_AA)
+        _ui_text(ui, out, "Go!", CARD_CX, CARD_Y + 200, int(round(98 * min(1.06, s))),
                  MINT_DARK, weight=900, align="center", width=CARD_W - 80)
-        _draw_goal_visual(out, ui, CARD_CX, CARD_Y + 394, t, MINT)
+        _draw_goal_visual(out, ui, CARD_CX, CARD_Y + 322, t, MINT)
+        draw_button(out, ui, BUTTONS["go"]["e"], "End round", "E", style="quiet")
         return
 
     if left <= 10.0:
@@ -547,82 +735,108 @@ def _draw_go(out, g, ui, t):
 
     _draw_card(out, CARD_X, CARD_Y, CARD_W, CARD_H, CARD_R, BG_CARD, BORDER_CARD, 1)
     _draw_pill(out, ui, "Round {} of {}".format(cur_round, rounds),
-               CARD_CX, CARD_Y + 38, BG_SUBTLE, BORDER_CARD, INK_SECONDARY)
+               CARD_CX, CARD_Y + 34, BG_SUBTLE, BORDER_CARD, INK_SECONDARY)
 
     # Huge calm countdown timer card
-    tw, th = 468, 220
+    tw, th = 468, 200
     tx = CARD_CX - tw // 2
-    ty = CARD_Y + 84
-    _draw_card(out, tx, ty, tw, th, 28, soft, bdr, 2)
+    ty = CARD_Y + 64
+    _draw_card(out, tx, ty, tw, th, 26, soft, bdr, 2)
 
     secs = int(math.ceil(left))
     clock_str = "{}:{:02d}".format(secs // 60, secs % 60)
-    _ui_text(ui, out, clock_str, CARD_CX, ty + 136, 126, ink,
+    _ui_text(ui, out, clock_str, CARD_CX, ty + 122, 120, ink,
              weight=900, align="center", width=tw - 40)
 
     # Smooth remaining-time bar
-    bar_w, bar_h = 388, 20
+    bar_w, bar_h = 388, 18
     bar_x = CARD_CX - bar_w // 2
-    bar_y = ty + 168
+    bar_y = ty + 156
     x0, x1, y = bar_x + bar_h // 2, bar_x + bar_w - bar_h // 2, bar_y + bar_h // 2
-    cv2.line(out, (x0, y), (x1, y), WHITE, bar_h, cv2.LINE_AA)          # a thick line has clean round ends
+    cv2.line(out, (x0, y), (x1, y), WHITE, bar_h, cv2.LINE_AA)
     if left > 0:
-        cv2.line(out, (x0, y), (x0 + int(round((x1 - x0) * min(1.0, left / whole))), y), accent, bar_h, cv2.LINE_AA)
+        cv2.line(out, (x0, y), (x0 + int(round((x1 - x0) * min(1.0, left / whole))), y),
+                 accent, bar_h, cv2.LINE_AA)
 
-    _draw_goal_visual(out, ui, CARD_CX, CARD_Y + 394, t, accent)
+    _draw_goal_visual(out, ui, CARD_CX, CARD_Y + 322, t, accent)
+    draw_button(out, ui, BUTTONS["go"]["e"], "End round", "E", style="quiet")
 
 
 # ---------------------------------------------------------------------------
-# Screen 3: "judge" — Friendly breather while staff records the score
+# Screen 3: "judge" - Three big obvious choices for staff
 # ---------------------------------------------------------------------------
 def _draw_judge(out, g, ui, t):
     results, rounds = _round_facts(g)
-    cur_round = min(rounds, len(results) + 1)
+    # Asked again (C), it is about the round that already has a result.
+    cur_round = max(1, min(rounds, len(results) + (_get(g, "asking", False) is not True)))
+    raw_left = _get(g, "left", None)
+    time_up = raw_left is not None and _safe_float(raw_left, 1.0) <= 0.0
 
     _draw_card(out, CARD_X, CARD_Y, CARD_W, CARD_H, CARD_R, BG_CARD, BORDER_CARD, 1)
     _draw_pill(out, ui, "Round {} of {}".format(cur_round, rounds),
-               CARD_CX, CARD_Y + 38, SKY_SOFT, SKY_BORDER, SKY_DARK)
+               CARD_CX, CARD_Y + 34, SKY_SOFT, SKY_BORDER, SKY_DARK)
 
-    hero_cx, hero_cy = CARD_CX, CARD_Y + 174
-    cv2.circle(out, (hero_cx, hero_cy), 84, SKY_SOFT, -1, cv2.LINE_AA)
-    cv2.circle(out, (hero_cx, hero_cy), 84, SKY_BORDER, 1, cv2.LINE_AA)
+    _ui_text(ui, out, "How did it go?", CARD_CX, CARD_Y + 108, 38, INK_PRIMARY,
+             weight=900, align="center", width=CARD_W - 48)
+    if time_up:
+        _ui_text(ui, out, "Time is up", CARD_CX, CARD_Y + 138, 22, PEACH_DARK,
+                 weight=700, align="center", width=CARD_W - 48)
 
-    dy = int(round(3.0 * math.sin(t * 2.0)))
-    ang = 4.0 * math.sin(t * 1.6)
-    _ui_emoji(ui, out, "robot", hero_cx, hero_cy + dy, 128, angle=ang)
+    btns = BUTTONS["judge"]
+    draw_button(out, ui, btns["2"], "In the bowl", "2", style="choice", emoji="star")
+    draw_button(out, ui, btns["1"], "Only lifted", "1", style="choice", emoji="muscle")
+    draw_button(out, ui, btns["0"], "Missed", "0", style="choice", emoji="wave")
 
-    # Friendly side badge: eyes checking the bowl
-    sx, sy = hero_cx + 68, hero_cy + 50
-    cv2.circle(out, (sx, sy), 28, WHITE, -1, cv2.LINE_AA)
-    cv2.circle(out, (sx, sy), 28, BORDER_CARD, 1, cv2.LINE_AA)
-    _ui_emoji(ui, out, "eyes", sx, sy, 36)
 
-    _ui_text(ui, out, "Time is up!", CARD_CX, CARD_Y + 318, 46, INK_PRIMARY,
+# ---------------------------------------------------------------------------
+# Screen 4: "reset" - Put the sponge back + Sponge is ready / Change result
+# ---------------------------------------------------------------------------
+def _draw_reset(out, g, ui, t):
+    results, rounds = _round_facts(g)
+    cur_round = min(rounds, len(results) + 1)
+    practising = _get(g, "practising", False) is True
+
+    _draw_card(out, CARD_X, CARD_Y, CARD_W, CARD_H, CARD_R, BG_CARD, BORDER_CARD, 1)
+    if not practising:
+        _draw_pill(out, ui, "Round {} of {}".format(cur_round, rounds),
+                   CARD_CX, CARD_Y + 34, SKY_SOFT, SKY_BORDER, SKY_DARK)
+
+    # Compact friendly sponge emblem
+    emo_cy = CARD_Y + 106
+    cv2.circle(out, (CARD_CX, emo_cy), 40, SKY_SOFT, -1, cv2.LINE_AA)
+    cv2.circle(out, (CARD_CX, emo_cy), 40, SKY_BORDER, 1, cv2.LINE_AA)
+    dy = int(round(2.0 * math.sin(t * 2.0)))
+    _ui_emoji(ui, out, "sponge", CARD_CX, emo_cy + dy, 56)
+
+    _ui_text(ui, out, "Put the sponge back", CARD_CX, CARD_Y + 204, 36, INK_PRIMARY,
              weight=800, align="center", width=CARD_W - 48)
-    _ui_text(ui, out, "Checking your round...", CARD_CX, CARD_Y + 354, 22, INK_SECONDARY,
+    _ui_text(ui, out, "Then take your hands out", CARD_CX, CARD_Y + 236, 22, INK_SECONDARY,
              weight=600, align="center", width=CARD_W - 48)
 
-    # Gentle animated dots
-    dot_colors = (SKY, MINT, PEACH)
-    for i, col in enumerate(dot_colors):
-        dx = (i - 1) * 24
-        ddy = int(round(4.0 * math.sin(t * 3.0 - i * 0.9)))
-        cv2.circle(out, (CARD_CX + dx, CARD_Y + 386 + ddy), 5, col, -1, cv2.LINE_AA)
+    btns = BUTTONS["reset"]
+    draw_button(out, ui, btns["p"], "Sponge is ready", "P", style="main")
+    if results:
+        draw_button(out, ui, btns["c"], "Change result", "C", style="quiet")
 
-    _draw_score_strip(out, ui, results, rounds, CARD_Y + 436,
-                      active_idx=len(results) if len(results) < rounds else None,
-                      active_style="sky")
-
+    if not practising:
+        _draw_score_strip(out, ui, results, rounds, CARD_Y + 436,
+                          active_idx=len(results) if len(results) < rounds else None,
+                          active_style="sky", compact=True)
 
 
-def _draw_reset(out, g, ui, t):
-    """The same calm card as "judge" while somebody puts the sponge back."""
+# ---------------------------------------------------------------------------
+# Screen 5: "home" - Robot moving back to start (no buttons)
+# ---------------------------------------------------------------------------
+def _draw_calm(out, g, ui, t, hero, badge, title, words):
+    """Nothing to do for the user now: one friendly picture and what is going on."""
     results, rounds = _round_facts(g)
     cur_round = min(rounds, len(results) + 1)
 
     _draw_card(out, CARD_X, CARD_Y, CARD_W, CARD_H, CARD_R, BG_CARD, BORDER_CARD, 1)
-    _draw_pill(out, ui, "Round {} of {}".format(cur_round, rounds),
-               CARD_CX, CARD_Y + 38, SKY_SOFT, SKY_BORDER, SKY_DARK)
+    practising = _get(g, "practising", False) is True
+    if not practising:
+        _draw_pill(out, ui, "Round {} of {}".format(cur_round, rounds),
+                   CARD_CX, CARD_Y + 38, SKY_SOFT, SKY_BORDER, SKY_DARK)
 
     hero_cx, hero_cy = CARD_CX, CARD_Y + 174
     cv2.circle(out, (hero_cx, hero_cy), 84, SKY_SOFT, -1, cv2.LINE_AA)
@@ -630,17 +844,17 @@ def _draw_reset(out, g, ui, t):
 
     dy = int(round(3.0 * math.sin(t * 2.0)))
     ang = 4.0 * math.sin(t * 1.6)
-    _ui_emoji(ui, out, "sponge", hero_cx, hero_cy + dy, 128, angle=ang)
+    _ui_emoji(ui, out, hero, hero_cx, hero_cy + dy, 128, angle=ang)
 
-    # Friendly side badge: where it goes
+    # Side badge
     sx, sy = hero_cx + 68, hero_cy + 50
     cv2.circle(out, (sx, sy), 28, WHITE, -1, cv2.LINE_AA)
     cv2.circle(out, (sx, sy), 28, BORDER_CARD, 1, cv2.LINE_AA)
-    _ui_emoji(ui, out, "down", sx, sy, 36)
+    _ui_emoji(ui, out, badge, sx, sy, 36)
 
-    _ui_text(ui, out, "One moment...", CARD_CX, CARD_Y + 318, 46, INK_PRIMARY,
+    _ui_text(ui, out, title, CARD_CX, CARD_Y + 318, 46, INK_PRIMARY,
              weight=800, align="center", width=CARD_W - 48)
-    _ui_text(ui, out, "We are putting the sponge back", CARD_CX, CARD_Y + 354, 22, INK_SECONDARY,
+    _ui_text(ui, out, words, CARD_CX, CARD_Y + 354, 22, INK_SECONDARY,
              weight=600, align="center", width=CARD_W - 48)
 
     # Gentle animated dots
@@ -650,13 +864,18 @@ def _draw_reset(out, g, ui, t):
         ddy = int(round(4.0 * math.sin(t * 3.0 - i * 0.9)))
         cv2.circle(out, (CARD_CX + dx, CARD_Y + 386 + ddy), 5, col, -1, cv2.LINE_AA)
 
-    _draw_score_strip(out, ui, results, rounds, CARD_Y + 436,
-                      active_idx=len(results) if len(results) < rounds else None,
-                      active_style="sky")
+    if not practising:
+        _draw_score_strip(out, ui, results, rounds, CARD_Y + 436,
+                          active_idx=len(results) if len(results) < rounds else None,
+                          active_style="sky")
+
+
+def _draw_home(out, g, ui, t):
+    _draw_calm(out, g, ui, t, "robot", "stop", "Back to start", "Hands away, the robot is moving")
 
 
 # ---------------------------------------------------------------------------
-# Screen 4: "result" — Three distinct moods (2 joy, 1 proud, 0 kind)
+# Screen 6: "result" - Three distinct moods (2 joy, 1 proud, 0 kind)
 # ---------------------------------------------------------------------------
 def _draw_result(out, g, ui, t):
     results, rounds = _round_facts(g)
@@ -732,75 +951,48 @@ def _draw_result(out, g, ui, t):
 
 
 # ---------------------------------------------------------------------------
-# Screen 5: "final" — Podium scorecard + rock sign celebration invite
+# Screen 7: "final" - Thank you, score strip, rock invite, Next person / Change result
 # ---------------------------------------------------------------------------
-def _draw_podium(out, ui, results, rounds, top_y):
-    pw, ph = 520, 170
-    px = CARD_CX - pw // 2
-    _draw_card(out, px, top_y, pw, ph, 20, BG_SUBTLE, BORDER_CARD, 1)
-
-    base_y = top_y + ph - 14
-    col_gap = min(156, (pw - 36) // max(1, rounds))
-    col_w = min(116, max(54, col_gap - 18))
-    start_cx = CARD_CX - (rounds - 1) * col_gap // 2
-
-    heights = {2: 72, 1: 56, 0: 42}
-    for i in range(rounds):
-        cx = int(round(start_cx + i * col_gap))
-        bx = int(round(cx - col_w // 2))
-        if i < len(results):
-            val = results[i]
-            emo, bg, bdr, ink, lbl = OUTCOME_META[val]
-            h = heights[val]
-            by = base_y - h
-            _draw_card(out, bx, by, col_w, h, 14, bg, bdr, 2)
-            _ui_emoji(ui, out, emo, cx, by - 26, 46 if rounds <= 4 else 38)
-            _ui_text(ui, out, lbl if rounds <= 4 else "R{}".format(i + 1),
-                     cx, base_y - 12, 19, ink, weight=800, align="center", width=col_w - 10)
-        else:
-            h = 42
-            by = base_y - h
-            _draw_card(out, bx, by, col_w, h, 14, WHITE, BORDER_MUTED, 1)
-            _ui_text(ui, out, "R{}".format(i + 1), cx, base_y - 12, 18, INK_MUTED,
-                     weight=700, align="center", width=col_w - 10)
-
-
 def _draw_final(out, g, ui, t):
     results, rounds = _round_facts(g)
 
     _draw_card(out, CARD_X, CARD_Y, CARD_W, CARD_H, CARD_R, BG_CARD, BORDER_CARD, 1)
 
-    _ui_text(ui, out, "Thank you!", CARD_CX, CARD_Y + 56, 44, INK_PRIMARY,
+    _ui_text(ui, out, "Thank you!", CARD_CX, CARD_Y + 52, 42, INK_PRIMARY,
              weight=900, align="center", width=CARD_W - 48)
     _ui_text(ui, out, _score_sentence(results, rounds, with_thanks=False),
-             CARD_CX, CARD_Y + 88, 22, INK_SECONDARY,
+             CARD_CX, CARD_Y + 84, 22, INK_SECONDARY,
              weight=600, align="center", width=CARD_W - 48)
 
-    _draw_podium(out, ui, results, rounds, CARD_Y + 106)
+    _draw_score_strip(out, ui, results, rounds, CARD_Y + 144)
 
-    # Bottom invitation card with vector rock sign
-    inv_w, inv_h = 520, 158
+    # Compact invitation card with vector rock sign
+    inv_w, inv_h = 520, 134
     inv_x = CARD_CX - inv_w // 2
-    inv_y = CARD_Y + 296
-    _draw_card(out, inv_x, inv_y, inv_w, inv_h, 22, LEMON_SOFT, AMBER_BORDER, 2)
+    inv_y = CARD_Y + 206
+    _draw_card(out, inv_x, inv_y, inv_w, inv_h, 20, LEMON_SOFT, AMBER_BORDER, 2)
 
-    hand_cx = inv_x + 88
+    hand_cx = inv_x + 76
     hand_cy = inv_y + inv_h // 2
     rock_ang = 7.0 * math.sin(t * 2.6)
-    draw_rock_sign(out, hand_cx, hand_cy, 108, angle=rock_ang)
+    draw_rock_sign(out, hand_cx, hand_cy, 92, angle=rock_ang)
 
-    text_x = inv_x + 168
-    text_w = inv_w - 186
-    _ui_text(ui, out, "Want to celebrate?", text_x, inv_y + 56, 28, INK_PRIMARY,
+    text_x = inv_x + 146
+    text_w = inv_w - 164
+    _ui_text(ui, out, "Want to celebrate?", text_x, inv_y + 46, 28, INK_PRIMARY,
              weight=800, align="left", width=text_w)
-    _ui_text(ui, out, "Raise index + little finger", text_x, inv_y + 94, 21, AMBER_DARK,
+    _ui_text(ui, out, "Raise index + little finger", text_x, inv_y + 80, 21, AMBER_DARK,
              weight=700, align="left", width=text_w)
-    _ui_text(ui, out, "Show the rock sign!", text_x, inv_y + 128, 20, INK_SECONDARY,
+    _ui_text(ui, out, "Show the rock sign!", text_x, inv_y + 112, 20, INK_SECONDARY,
              weight=600, align="left", width=text_w)
+
+    btns = BUTTONS["final"]
+    draw_button(out, ui, btns["r"], "Next person", "R", style="main")
+    draw_button(out, ui, btns["c"], "Change result", "C", style="quiet")
 
 
 # ---------------------------------------------------------------------------
-# Screen 6: "cheer" — Party! Rock sign hero + confetti + score
+# Screen 8: "cheer" - Party! Rock sign hero + confetti + score + two buttons
 # ---------------------------------------------------------------------------
 def _draw_cheer(out, g, ui, t):
     results, rounds = _round_facts(g)
@@ -808,31 +1000,35 @@ def _draw_cheer(out, g, ui, t):
     _draw_card(out, CARD_X, CARD_Y, CARD_W, CARD_H, CARD_R, BG_CARD, AMBER_BORDER, 2)
 
     _draw_confetti(out, t, dense=True,
-                   clear_box=(CARD_X + 125, CARD_Y + 60, CARD_X + CARD_W - 125, CARD_Y + 372))
+                   clear_box=(CARD_X + 115, CARD_Y + 50, CARD_X + CARD_W - 115, CARD_Y + 465))
 
     # Hero rock sign medallion
-    hero_cx, hero_cy = CARD_CX, CARD_Y + 150
-    _draw_burst_rays(out, hero_cx, hero_cy, 96, 108, AMBER_BORDER, t)
-    cv2.circle(out, (hero_cx, hero_cy), 88, LEMON_SOFT, -1, cv2.LINE_AA)
-    cv2.circle(out, (hero_cx, hero_cy), 88, AMBER_BORDER, 2, cv2.LINE_AA)
+    hero_cx, hero_cy = CARD_CX, CARD_Y + 112
+    _draw_burst_rays(out, hero_cx, hero_cy, 76, 86, AMBER_BORDER, t)
+    cv2.circle(out, (hero_cx, hero_cy), 70, LEMON_SOFT, -1, cv2.LINE_AA)
+    cv2.circle(out, (hero_cx, hero_cy), 70, AMBER_BORDER, 2, cv2.LINE_AA)
 
-    dy = int(round(6.0 * math.sin(t * 4.4)))
+    dy = int(round(5.0 * math.sin(t * 4.4)))
     ang = 11.0 * math.sin(t * 3.6)
-    draw_rock_sign(out, hero_cx, hero_cy + dy, 124, angle=ang)
+    draw_rock_sign(out, hero_cx, hero_cy + dy, 102, angle=ang)
 
     # Festive flanking emojis
-    _ui_emoji(ui, out, "party", CARD_CX - 142, CARD_Y + 122, 50,
+    _ui_emoji(ui, out, "party", CARD_CX - 126, CARD_Y + 94, 44,
               angle=-12.0 + 8.0 * math.sin(t * 3.4))
-    _ui_emoji(ui, out, "sparkles", CARD_CX + 142, CARD_Y + 118, 48,
+    _ui_emoji(ui, out, "sparkles", CARD_CX + 126, CARD_Y + 90, 42,
               angle=10.0 * math.sin(t * 3.1))
 
-    _ui_text(ui, out, "You rock!", CARD_CX, CARD_Y + 314, 58, INK_PRIMARY,
+    _ui_text(ui, out, "You rock!", CARD_CX, CARD_Y + 252, 50, INK_PRIMARY,
              weight=900, align="center", width=CARD_W - 48)
     _ui_text(ui, out, _score_sentence(results, rounds, with_thanks=True),
-             CARD_CX, CARD_Y + 354, 23, AMBER_DARK,
+             CARD_CX, CARD_Y + 286, 22, AMBER_DARK,
              weight=700, align="center", width=CARD_W - 48)
 
-    _draw_score_strip(out, ui, results, rounds, CARD_Y + 424)
+    _draw_score_strip(out, ui, results, rounds, CARD_Y + 338, compact=True)
+
+    btns = BUTTONS["cheer"]
+    draw_button(out, ui, btns["r"], "Next person", "R", style="main")
+    draw_button(out, ui, btns["c"], "Change result", "C", style="quiet")
 
 
 # ---------------------------------------------------------------------------
@@ -843,6 +1039,7 @@ _RENDERERS = {
     "go": _draw_go,
     "judge": _draw_judge,
     "reset": _draw_reset,
+    "home": _draw_home,
     "result": _draw_result,
     "final": _draw_final,
     "cheer": _draw_cheer,
@@ -851,7 +1048,7 @@ _RENDERERS = {
 
 def draw_round_card(out, g, ui, step, t):
     """Draw the middle round card (x 680..1263, y 20..499) in place."""
-    if not _is_valid_canvas(out):
+    if not _is_valid_canvas(out) or ui is None:
         return
     t_safe = _safe_float(t, 0.0)
     key = step if isinstance(step, str) else ""

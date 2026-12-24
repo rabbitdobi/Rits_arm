@@ -8,10 +8,13 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 import linux_teleop
-from guide import HOLD_S, JUDGE_S, ROUND_S, Guide, is_rock, is_v
+from guide import HOLD_S, JUDGE_S, NAME_LETTERS, NOTICE, ROUND_S, Guide, is_rock, is_v
 from hand_link import HandLink, MirrorWithHand
 from test_arm_mirror import world
-from test_hand_follow import POSE, FollowRig, moved_to
+import arm_side
+from arm_mirror import MirrorControl
+from hand_follow import SCALE
+from test_hand_follow import POSE, START, FollowRig, moved_to
 
 try:
     import cv2
@@ -34,7 +37,7 @@ class SignTests(unittest.TestCase):
         self.assertFalse(is_rock(V) or is_v(ROCK))
 
 
-class GuideTests(FollowRig):
+class GuideRig(FollowRig):
     def setUp(self):
         super().setUp()
         self.r = r = self.rig()
@@ -47,6 +50,8 @@ class GuideTests(FollowRig):
         self.arm.start_delay, self.arm.not_before = 0.0, None
         self.k = 0
         self.key("r")                         # a new run: nobody has started yet
+        self.type("1Tester\r\r")
+        self.show(OPEN, seconds=.3)
 
     def show(self, digits, frame=None, seconds=DT, key=0xFF):
         for _ in range(max(1, round(seconds / DT))):
@@ -59,6 +64,11 @@ class GuideTests(FollowRig):
             self.r.t += DT
         return self.guide.step
 
+    def type(self, letters):
+        """As vision/main.py does it: first the welcome page, what is left goes on to the arm."""
+        for k in letters:
+            self.show(None, key=self.both.typed(ord(k)))
+
     def key(self, k):
         self.show(OPEN, key=ord(k))
 
@@ -66,6 +76,70 @@ class GuideTests(FollowRig):
         self.show(V, seconds=1.2)
         self.show(OPEN, seconds=1.2)
         self.assertEqual(self.arm.state, "LIVE", (self.guide.step, self.arm.view_issue))
+
+
+class GuideTests(GuideRig):
+    def press(self, button):
+        from play_welcome import BUTTONS
+        x, y, w, h = BUTTONS[self.guide.page][button]
+        self.both.click(x + w // 2, y + h // 2)
+        self.show(V)
+
+    def test_a_participant_gives_a_name_and_agrees(self):
+        self.key("r")
+        self.show(V, seconds=8)
+        self.assertEqual((self.guide.step, self.guide.view.page, self.arm.state), ("welcome", "who", "WAIT"))
+        self.both.click(1, 1)                                       # beside the buttons
+        self.type("x\r")
+        self.assertEqual(self.guide.page, "who")
+        self.press("guest")
+        self.type("\r  \r")                                        # no name, no way on
+        self.press("next")
+        self.assertEqual(self.guide.page, "name")
+        self.type("Sqq RGTP 201x\b")                                # letters here, not stop, quit, redo ...
+        self.assertEqual((self.arm.state, self.guide.view.name), ("WAIT", "Sqq RGTP 201"))
+        self.press("next")
+        self.press("back")
+        self.assertEqual((self.guide.page, self.guide.typing), ("name", "Sqq RGTP 201"))
+        self.type("\r")
+        self.show(V, seconds=5)
+        self.assertEqual((self.guide.page, self.arm.state), ("notes", "WAIT"))      # not agreed yet
+        self.assertEqual([e for e in self.log if e["kind"] == "participant"][-1]["name"], "Tester")
+        self.press("agree")
+        entry = [e for e in self.log if e["kind"] == "participant"][-1]
+        self.assertEqual([entry[k] for k in ("name", "role", "person", "agreed_to")],
+                         ["Sqq RGTP 201", "guest", self.guide.person, NOTICE])
+        self.show(OPEN, seconds=.3)
+        self.assertTrue(self.guide.practising)
+        self.start()
+        self.key("s")
+        self.assertEqual(self.arm.state, "STOPPED")                 # the keys are keys again
+        self.assertEqual((self.both.typed(ord("q")), self.both.typed(27)), (ord("q"), 27))
+
+    def test_a_team_member_goes_straight_in(self):
+        for way in ("key", "mouse"):
+            self.key("r")
+            self.type("2") if way == "key" else self.press("team")
+            self.assertEqual((self.show(OPEN, seconds=.3), self.arm.state), ("next", "WAIT"), way)
+            self.start()
+            self.assertEqual(self.guide.step, "go")
+            self.key("2")
+            self.assertEqual((self.trials()[-1]["role"], self.trials()[-1]["name"]), ("team", "Team member"))
+
+    def test_the_name_has_an_end_and_esc_still_leaves(self):
+        self.key("r")
+        self.type("1" + "x" * 60)
+        self.assertEqual(len(self.guide.typing), NAME_LETTERS)
+        self.assertEqual((self.both.typed(27), self.both.typed(255)), (27, 255))
+
+    def test_a_name_stands_with_its_results(self):
+        self.to_rounds()
+        self.start()
+        self.key("1")
+        self.assertEqual(self.trials()[0]["name"], "Tester")
+        self.key("r")
+        self.type("1Next One\r\r")
+        self.assertEqual((self.guide.name, self.guide.results), ("Next One", []))
 
     def test_without_a_sign_the_arm_never_starts(self):
         before = dict(self.r.state)
@@ -221,6 +295,148 @@ class GuideTests(FollowRig):
         self.assertTrue(self.guide.practising)
         self.assertEqual((self.guide.results, self.guide.person), ([], 3))
 
+    def away(self, side=-.25, up=.10, seconds=2.5):
+        self.show(OPEN, frame=moved_to(side=side, up=up), seconds=seconds)
+        self.assertGreater(abs(self.r.state[1] - START[1]), 200)
+
+    def test_every_round_begins_at_the_start_pose(self):
+        # 2026-12-24 21:52: round two began over the bowl, 40 deg round; the hand had to be 40 cm behind the shoulder.
+        self.to_rounds()
+        for i in range(2):
+            self.start()
+            self.away()
+            self.key("2")
+            there = dict(self.r.state)
+            self.show(V, seconds=8)
+            self.assertEqual((self.guide.step, self.r.state), ("reset", there), i)       # not while somebody reaches in
+            self.key("p")
+            self.assertEqual((self.arm.state, self.guide.step), ("HOME", "home"))
+            self.show(V, seconds=1)                                                      # too early: means nothing
+            self.assertEqual(self.arm.state, "HOME")
+            self.show(OPEN, seconds=6)
+            self.assertEqual((self.arm.state, self.r.state, self.guide.step), ("WAIT", dict(START), "next"))
+            self.show(V, frame=moved_to(side=.1), seconds=1.2)                           # the hand is elsewhere now
+            self.show(OPEN, frame=moved_to(side=.1), seconds=1.5)
+            self.assertEqual(self.arm.state, "LIVE")
+            for m in START:
+                self.assertAlmostEqual(self.r.state[m], START[m], delta=25)              # and the arm does not jump
+            self.key("0")
+            self.key("p")
+            self.show(OPEN, seconds=6)
+            if i == 0:
+                self.guide.results.pop()
+
+    def test_after_practice_it_goes_back_by_itself(self):
+        self.start()
+        self.away()
+        self.key("t")
+        self.assertEqual(self.arm.state, "HOME")
+        self.show(OPEN, seconds=6)
+        self.assertEqual((self.guide.step, self.r.state), ("next", dict(START)))
+
+    def test_stop_on_the_way_back(self):
+        self.start()
+        self.away()
+        self.key("t")
+        self.show(OPEN, seconds=.5)
+        self.key("s")
+        at = dict(self.r.state)
+        self.show(V, seconds=5)
+        self.assertEqual((self.arm.state, self.r.state), ("STOPPED", at))
+        self.key("g")
+        self.show(OPEN, seconds=6)
+        self.assertEqual((self.arm.state, self.r.state), ("WAIT", dict(START)))
+
+    def test_not_getting_back_is_not_the_end(self):
+        self.start()
+        self.away()
+        self.r.bus.send_pose.side_effect = lambda pose: self.r.state.update({m: v for m, v in pose.items() if m != 1})
+        self.key("t")
+        self.show(OPEN, seconds=15)                                                      # the base is held by something
+        self.assertIn(self.arm.state, ("WAIT", "STOPPED"))
+
+    def mouse(self, key):
+        """Press the button for this key in the window, as vision/main.py does."""
+        from play_view import buttons
+        x, y, w, h = buttons(self.guide.view)[key]
+        self.both.click(x + w // 2, y + h // 2)
+        self.show(OPEN, key=self.both.typed(255))
+
+    def test_a_whole_session_with_the_mouse_only(self):
+        self.key("r")
+        for button in ("guest",):
+            self.press(button)
+        self.type("Ann")
+        self.press("next")
+        self.press("agree")
+        self.show(OPEN, seconds=.3)
+        self.mouse("t")                                             # skip the practice
+        self.show(OPEN, seconds=.3)
+        for level in (2, 1, 0):
+            self.start()
+            self.mouse("e")
+            self.assertEqual((self.guide.step, self.arm.state), ("judge", "WAIT"))
+            self.mouse(str(level))
+            self.assertEqual((self.guide.step, self.guide.results[-1]), ("result", level))
+            self.show(OPEN, seconds=5)
+            if len(self.guide.results) < 3:
+                self.assertEqual(self.guide.step, "reset")
+                self.mouse("p")
+                self.show(OPEN, seconds=3)
+        self.assertEqual(self.guide.step, "final")
+        self.mouse("c")
+        self.assertEqual(self.guide.step, "judge")
+        self.mouse("2")
+        self.assertEqual(self.guide.results, [2, 1, 2])
+        self.assertEqual([(e["level"], e.get("timeout"), e.get("corrected")) for e in self.trials()],
+                         [(2, False, None), (1, False, None), (0, False, None), (2, None, True)])
+        self.show(OPEN, seconds=5)
+        self.mouse("r")
+        self.assertEqual((self.guide.page, self.guide.person), ("who", 4))
+
+    def test_stop_and_resume_with_the_mouse(self):
+        self.start()
+        self.mouse("s")
+        self.assertEqual((self.arm.state, self.guide.step), ("STOPPED", "stopped"))
+        self.mouse("G")
+        self.show(OPEN, seconds=1)
+        self.assertEqual(self.arm.state, "LIVE")
+        self.both.click(616, 540)
+        self.assertEqual(self.both.typed(255), ord("q"))
+        self.assertEqual(self.both.typed(255), 255)                 # once
+        self.both.click(1600, 300)                                  # beside everything
+        self.assertEqual(self.both.typed(255), 255)
+
+    def test_a_key_comes_before_a_click(self):
+        self.start()
+        self.both.click(616, 540)
+        self.assertEqual(self.both.typed(ord("s")), ord("s"))
+        self.assertEqual(self.both.typed(255), ord("q"))
+
+    def test_buttons_do_not_overlap(self):
+        from types import SimpleNamespace
+        from play_view import buttons
+        from play_welcome import BUTTONS
+        pages = [buttons(SimpleNamespace(step=step, practising=p)) for p in (False, True) for step in
+                 ("sign", "go", "judge", "reset", "next", "home", "result", "final", "cheer", "stopped", "lost")]
+        for page in pages + list(BUTTONS.values()):
+            for a, (x, y, w, h) in page.items():
+                self.assertTrue(0 <= x and 0 <= y and x + w <= 1624 and y + h <= 608 and w >= 100 and h >= 44, a)
+                for b, (u, v, m, n) in page.items():
+                    self.assertTrue(a == b or x + w <= u or u + m <= x or y + h <= v or v + n <= y, (a, b))
+
+    def test_asking_again_can_be_left(self):
+        self.to_rounds()
+        self.start()
+        self.key("1")
+        self.key("c")
+        self.assertEqual(self.guide.step, "judge")
+        self.key("c")
+        self.assertEqual((self.show(OPEN), self.guide.results), ("reset", [1]))
+        self.key("c")
+        self.show(OPEN, seconds=JUDGE_S + 1)
+        self.assertEqual((self.guide.step, self.guide.results), ("reset", [1]))
+
     def test_a_round_ends_by_itself(self):
         self.to_rounds()
         self.start()
@@ -327,8 +543,8 @@ class PictureTests(GuideTests):
         from types import SimpleNamespace
         from play_view import draw_play
         stops = set()
-        for step in ("seat", "pose", "sign", "ready", "lower", "fist", "lift", "open", "done", "lost", "stopped",
-                     "reset", "next", "go", "judge", "result", "final", "cheer", "unknown", None):
+        for step in ("welcome", "seat", "pose", "sign", "ready", "lower", "fist", "lift", "open", "done", "lost", "stopped",
+                     "home", "reset", "next", "go", "judge", "result", "final", "cheer", "unknown", None):
             for g in (SimpleNamespace(step=step), SimpleNamespace(
                     step=step, progress=.6, seconds=1.8, t=3.1, hand=(300, 260), target=(300, 300), message="Go on",
                     stats=dict(tries=2), fingers=[180] * 5, warn="Low supply voltage 10.2 V", fps=15.0, clock="01:12",
@@ -338,6 +554,68 @@ class PictureTests(GuideTests):
                 self.assertGreater(int(out[2, 2].min()), 200)                       # white, all painted
                 red = (out[..., 2] > 200) & (out[..., 1] < 130) & (out[..., 0] < 140)
                 self.assertGreater(int(red[480:].sum()), 500, step)                 # the red STOP key is there
+
+
+class FreshStartTests(GuideRig):
+    """The program has just been started: the arm has never moved, and no frame has come."""
+    def fresh(self):
+        self.r.c = self.arm = MirrorControl(
+            self.r.bus, {m: (0, 4095) for m in START}, (1, 2, 3, 4), arm_side.signs("over"), range_deg=120, speed_deg=150,
+            goal=dict(START), clock=lambda: self.r.t, log=self.r.lines.append, model=self.r.m, follow_hand=SCALE,
+            base_band_deg=2, start_delay=0.0)
+        self.r.state.update(START)
+        hand = HandLink(Mock(write=len, in_waiting=0), wrist=True, timed_slew=True, wrist_fixed=10,
+                        wrist_cal=dict(palm=0, back=180, neutral=90), log=self.log.append)
+        self.both = MirrorWithHand(self.arm, hand)
+        self.both.guide = self.guide = Guide(self.arm, hand)
+
+    def test_the_first_person_of_a_run(self):
+        for frames, letters in ((0, "2"), (3, "2"), (0, "1Ann\r\r"), (3, "1Ann\r\r")):
+            with self.subTest((frames, letters)):
+                self.fresh()
+                for _ in range(frames):
+                    self.show(OPEN)
+                self.both.click(5, 5)                               # before any picture too
+                self.type(letters)
+                self.show(OPEN, seconds=1)
+                self.assertEqual((self.arm.state, self.r.state), ("WAIT", dict(START)))
+                self.start()
+
+    def test_the_first_person_with_the_arm_away_from_its_place(self):
+        self.fresh()
+        self.type("2")
+        self.show({}, frame={}, seconds=1)                          # nobody in the picture
+        self.assertEqual(self.arm.state, "WAIT")
+
+
+class FilmingTests(GuideRig):
+    """Nobody is on the video before they agreed to it."""
+    def test_the_video_waits_for_the_consent(self):
+        import time
+        import numpy as np
+        from dashboard_thread import DashboardThread
+        film = Mock()
+        thread = DashboardThread(lambda size: film)
+        try:
+            def frame():
+                body = dict(world(**POSE)["human_arm"], points={})
+                drawn = thread.drawn
+                thread.submit(np.zeros((480, 640, 3), np.uint8), body, self.both, 15, 1000, True, "Camera")
+                end = time.monotonic() + 5
+                while (thread.drawn == drawn or len(thread.draw_ms) < thread.drawn) and time.monotonic() < end:
+                    time.sleep(.005)
+                self.assertIsNone(thread.trouble())
+            self.key("r")
+            for letters in ("1", "Ann", "\r"):
+                frame()
+                self.type(letters)
+            frame()
+            self.assertEqual(film.write.call_count, 0)
+            self.type("\r")
+            frame()
+            self.assertEqual(film.write.call_count, 1)
+        finally:
+            thread.close()
 
 
 class OldModesTests(FollowRig):

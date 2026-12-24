@@ -379,6 +379,28 @@ class FlickerTests(FollowRig):
             self.assertGreater(r.m.height(r.state), .009, i)
 
 
+class WayHomeTests(FollowRig):
+    def test_from_anywhere_it_goes_up_first_and_never_near_the_table(self):
+        rnd = random.Random(4)
+        for n in range(25):
+            r = self.rig()
+            r.run([moved_to(up=rnd.uniform(-.12, .1), side=rnd.uniform(-.25, .25), away=rnd.uniform(-.2, -.05))] * 50, dt=.05)
+            sag = rnd.choice((0, 20, 35))
+            r.bus.send_pose.side_effect = lambda pose: r.state.update(
+                {m: r.state[m] + max(-60, min(60, v - (sag if m == 2 else 0) - r.state[m])) for m, v in pose.items()})
+            low, base = palm(r.state)[2], r.state[1]
+            r.c.go_home()
+            for i in range(200):
+                r.run([{"human_arm": {}}], dt=.05)
+                self.assertGreater(r.m.height(r.state), .009, n)
+                if abs(r.state[1] - base) > 60 and abs(r.state[1] - START[1]) > 60:
+                    self.assertGreater(palm(r.state)[2], .20, n)         # it turns only high up
+                if r.c.state != "HOME":
+                    break
+            self.assertEqual((r.c.state, r.c.goal), ("WAIT", dict(START)), n)
+            self.assertLess(i, 160, n)                                   # 8 s
+
+
 class HandPlaceTests(FollowRig):
     """2026-12-24 21:31: the skeleton took a hand 50 cm in front of the shoulder for one at 18 cm; no sponge was reached."""
     def test_reaching_at_the_camera_reaches_out_whatever_the_skeleton_says(self):

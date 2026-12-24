@@ -179,6 +179,11 @@ class HandFollow:
         pose = self._ok(*self.model.points(start)["palm"], self._pitch(start))
         return pose is not None and all(abs(pose[m] - start[m]) <= START_COUNTS for m in pose)
 
+    def over(self, pose, up):
+        """IDs 2-4 for the palm above the place it has in `pose`, at least `up` high, or None."""
+        out, now = self.model.points(pose)["palm"]
+        return self.reachable(out, max(up, now), self._pitch(pose))
+
     def _pitch(self, start):
         """The pitch of a level hand, from the first start: at a later one (R) the hand may be tilted."""
         if self.level is None:

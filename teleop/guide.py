@@ -1,5 +1,8 @@
 """A V sign starts the arm; one practice grasp, then three rounds that count (menu 2).
 
+First everybody says who they are. A participant gives a name and agrees to NOTES; a team member goes straight to
+the first round. Nobody is filmed before that (vision/dashboard_thread.py).
+
 The practice and every round start with a V sign held for SIGN_S, so nobody reaching in to place the sponge is
 surprised. Once started, the arm goes on by itself when it sees the operator again, and after S and G. In seven runs of 2026-12-24 (12 minutes) no such sign was seen by accident.
 After the last round, index and little finger up (rock) starts the party. It moves nothing.
@@ -7,9 +10,10 @@ After the last round, index and little finger up (rock) starts the party. It mov
 Practice leads through one grasp step by step. The rounds follow the experiment plan (2026-12-24): the sponge into
 the bowl within ROUND_S, no help on the way. The robot does not feel the sponge, so the person at the keyboard says
 how a round went: 2 in the bowl, 1 only lifted (5 cm for 3 s), 0 missed. Before each round that person puts the
-sponge back and presses P; until then a V does nothing. Before the first round it lies there already.
-Nobody has to press anything when the time is up: after JUDGE_S the round counts as missed, and 2, 1 or 0 still
-corrects the last result until the next round starts. T skips the practice, or takes the round back.
+sponge back, takes the hands out and presses P: then the arm goes back to its start pose, and only then a V counts.
+The start pose is the same in every round, and the V sign says anew where the operator's hand is. Before the first round it lies there already.
+E ends a round early. Nobody has to answer: after JUDGE_S the round counts as missed. C asks again, until the next
+round starts. Everything that can be chosen is a button in the window too, with its key on it (hand_link.click). T skips the practice, or takes the round back.
 Every round is a line of kind "trial" in the hand log, and is printed. vision/play_view.py draws the window.
 """
 import math
@@ -17,6 +21,15 @@ from types import SimpleNamespace
 
 from vision.seat import Seat
 
+# Shown before the first round of each person, who agrees to it. In the log as NOTICE: change it with the words.
+NOTES = ("Your right hand moves the robot. It follows you.",
+         "Keep your other hand and your body away from the robot.",
+         "The sponge is clean. There are no chemicals.",
+         "We film you, and your face is in the video. We blur it before we share the video.",
+         "We keep your name, movements and results for our class project.",
+         "You can stop at any time. Just say stop.")
+NOTICE = "2026-12-24"
+NAME_LETTERS = 24
 SIGN_S = 0.8                    # the V sign must be held this long ...
 SIGN_GAP_S = 0.25               # ... with gaps no longer than this
 GO_S = 5.0                      # after the sign the arm must start within this time, or a new sign is needed
@@ -27,7 +40,7 @@ DONE_S = 4.0
 ROUNDS = 3                      # from the experiment plan
 # 24 whole grasps of 2026-12-24 (open hand, grip, 5 cm up, open again): median 16 s, 90% within 35 s, longest 58 s.
 ROUND_S = 60.0
-JUDGE_S = 5.0                   # time is up: this long for the staff's key, then it counts as missed
+JUDGE_S = 20.0                  # how did it go? This long for an answer, then the round counts as missed
 RESULT_S = 4.0                  # how long a round's result is shown
 SETTLE_S = 0.3                  # a fist or an open hand counts after this long
 SHOW_S = 0.8                    # while waiting, the window changes to a step that has lasted this long
@@ -67,8 +80,12 @@ class Guide:
     def new_operator(self):
         """The next person: everything from the beginning."""
         self.person += 1
+        # Before anything starts, one choice per page: who, and for a participant name and notes; None: done.
+        self.page, self.role = "who", None       # role: "team" or "guest"
+        self.typing, self.name = "", None
         self.practising = True
         self.results = []                        # 2 in the bowl, 1 lifted, 0 missed
+        self.asking = None                       # since when a result is asked for again (key C)
         self.placed = False                      # the sponge is back and nobody reaches in (key P)
         self.round = None                        # the running round: dict(start, grips, ...)
         self.shown = None                        # until when the last result is shown
@@ -84,19 +101,78 @@ class Guide:
         self.started = False
         self.stats = dict(tries=0, successes=0, best_hold=0.0)
 
+    def typed(self, key):
+        """A key on the pages before the start belongs to them, also S, Q and R: the arm stands still there.
+
+        Returns the key if it is not for them (255: nothing is left)."""
+        if self.page is None or key in (255, 27):
+            return key
+        enter = key in (10, 13)
+        if self.page == "who":
+            if key in (ord("1"), ord("2")):
+                self.choose("guest" if key == ord("1") else "team")
+        elif self.page == "notes":
+            if enter:
+                self.choose("agree")
+        elif enter:
+            self.choose("next")
+        elif key in (8, 127):
+            self.typing = self.typing[:-1]
+        elif 32 <= key < 127 and len(self.typing) < NAME_LETTERS and (self.typing or key != 32):
+            self.typing += chr(key)
+        return 255
+
+    def choose(self, button):
+        """A button of the page now on the screen (play_welcome.BUTTONS)."""
+        name = " ".join(self.typing.split())
+        move = self.page, button
+        if move == ("who", "guest"):
+            self.role, self.page = "guest", "name"
+        elif move == ("who", "team"):            # they know it all: straight to the first round
+            self.role, self.name = "team", "Team member"
+            self.practising = False
+            self.placed = True
+            self._enter()
+        elif move == ("name", "next") and name:
+            self.page = "notes"
+        elif move == ("name", "back"):
+            self.page = "who"
+        elif move == ("notes", "back"):
+            self.page = "name"
+        elif move == ("notes", "agree"):
+            self.name = name
+            self._enter()
+
+    def _enter(self):
+        self.page = None
+        if self.hand.log is not None:
+            self.hand.log(dict(kind="participant", t=self.last, person=self.person, role=self.role, name=self.name,
+                               agreed_to=NOTICE if self.role == "guest" else None))
+        print(f"Person {self.person}: {self.name} ({self.role})", flush=True)
+        self.arm.go_home()                       # everybody begins at the start pose
+
     def key(self, key, now):
         """Keys of the person beside the operator."""
         key = chr(key).lower() if 0 <= key < 256 else ""
         if key == "r":
             self.new_operator()
+        elif key == "e" and self.round is not None and self.round["end"] is None:
+            self.round["end"] = now              # done before the time is up: how did it go?
+            self.arm.pause("round ended")
         elif key in ("0", "1", "2") and self.round is not None:
             self._end_round(int(key), now)
-        elif key in ("0", "1", "2") and self.results and self.results[-1] != int(key):
-            self.results[-1] = int(key)          # a wrong key, or none in time
+        elif key in ("0", "1", "2") and self.results:
+            self.asking = None
+            if self.results[-1] != int(key):     # a wrong answer, or none in time
+                self.results[-1] = int(key)
+                self._record(dict(round=len(self.results), level=int(key), corrected=True), now)
             self.shown = now + RESULT_S
-            self._record(dict(round=len(self.results), level=int(key), corrected=True), now)
+        elif key == "c" and self.round is None and self.results:
+            self.asking = now if self.asking is None else None
+            self.shown = None
         elif key == "p" and not self.practising and self.round is None and len(self.results) < ROUNDS:
-            self.placed = True
+            self.placed, self.asking = True, None
+            self.arm.go_home()                   # now that nobody reaches in
         elif key == "t":
             if self.practising:
                 self._rounds(now)
@@ -110,12 +186,13 @@ class Guide:
         """Practice is over: the arm waits for the sponge and the first V sign."""
         self.practising, self.placed, self.note = False, True, None      # the sponge lies there already
         self.arm.pause("before the first round")
+        self.arm.go_home()
 
     def _end_round(self, level, now):
         r, self.round, self.placed = self.round, None, False
         self.arm.pause("between rounds")
         entry = dict(round=len(self.results) + 1, level=level, seconds=round((r["end"] or now) - r["start"], 1),
-                     timeout=r["end"] is not None, first_grip_s=r["grip"], lifted_s=r["lifted"], grips=r["grips"],
+                     timeout=r["timeout"], first_grip_s=r["grip"], lifted_s=r["lifted"], grips=r["grips"],
                      best_hold=round(r["best"], 1), lost=r["lost"], stopped=r["stopped"])
         if level is not None:
             self.results.append(level)
@@ -123,7 +200,7 @@ class Guide:
         self._record(entry, now)
 
     def _record(self, entry, now):
-        entry = dict(kind="trial", t=round(now, 3), person=self.person, **entry)
+        entry = dict(kind="trial", t=round(now, 3), person=self.person, name=self.name, role=self.role, **entry)
         if self.hand.log is not None:
             self.hand.log(entry)
         words = {None: "taken back", 0: "missed", 1: "lifted", 2: "in the bowl"}[entry["level"]]
@@ -161,9 +238,16 @@ class Guide:
         digits = fingers.get("targets_0_180") if fingers.get("valid") else None
         back = self.seat.update(body, now)
         progress = 0.0
-        if self.arm.state == "STOPPED":
+        if self.page is not None:
+            self.sign_t = self.sign_seen = None
+            self.arm.pause("before the welcome page")
+            self._go("welcome", now)
+        elif self.arm.state == "STOPPED":
             self.sign_t = self.sign_seen = None
             self._go("stopped", now)
+        elif self.arm.state == "HOME":
+            self.sign_t = self.sign_seen = None
+            self._go("home", now)
         elif self.arm.state != "LIVE":
             progress = self._waiting(body, digits, back, other, now)
         else:
@@ -201,11 +285,16 @@ class Guide:
         if self.shown is not None and now < self.shown:
             self._go("result", now)
             return 0.0
+        if self.asking is not None:              # the last result again
+            self._go("judge", now)
+            if now - self.asking >= JUDGE_S:
+                self.asking = None
+            return 0.0
         if not self.practising and len(self.results) >= ROUNDS:
             self._go("cheer" if self.step == "cheer" or is_rock(digits) else "final", now)     # until R: the next person
             return 0.0
         if self.round is not None and self.round["end"] is not None:
-            self._go("judge", now)               # time is up: how did it go?
+            self._go("judge", now)               # how did it go?
             if now - self.round["end"] >= JUDGE_S:
                 self._end_round(0, now)
             return 0.0
@@ -219,7 +308,7 @@ class Guide:
             step = "seat"
         elif pose is None:                       # not seen, or someone else
             step = "lost" if self.started else "seat"
-        elif pose and not self.started:          # the first start sets how the hand and the robot belong together
+        elif pose and (not self.started or between):     # the start sets how the hand and the robot belong together
             step = "pose"
         else:
             step = "sign"
@@ -264,7 +353,7 @@ class Guide:
     def _play(self, now, dt):
         """A round that counts: only the clock is shown. What happens is noted for the log."""
         if self.round is None:
-            self.round = dict(start=now, end=None, grips=0, grip=None, lifted=None, best=0.0, lost=0, stopped=0,
+            self.round = dict(start=now, end=None, timeout=False, grips=0, grip=None, lifted=None, best=0.0, lost=0, stopped=0,
                               held=0.0, low=None, away=None)
         self._go("go", now)
         r, high = self.round, self._height()
@@ -292,7 +381,7 @@ class Guide:
             r["away"] = self.arm.state
             r["stopped" if self.arm.state == "STOPPED" else "lost"] += 1
         if now - r["start"] >= ROUND_S:
-            r["end"] = now
+            r["end"], r["timeout"] = now, True
             self.arm.pause("time is up")
 
     def _practice(self, digits, now, dt):
@@ -356,6 +445,7 @@ class Guide:
             step=self.step, progress=progress, seconds=self.held, t=now, hand=hand, elbow=elbow, shoulder=shoulder,
             target=target, stats=dict(self.stats), fingers=None if digits is None else list(digits),
             message=self.note if self.practising and now - self.note_t < NOTE_S else None,
+            page=self.page, name=self.typing, notes=NOTES,
             practising=self.practising, placed=self.placed, rounds=ROUNDS, results=list(self.results),
             left=None if self.round is None else max(0.0, ROUND_S - ((self.round["end"] or now) - self.round["start"])),
-            time=ROUND_S, age=now - (self.round["start"] if self.step == "go" else self.since))
+            time=ROUND_S, asking=self.asking is not None, timeout=self.round is not None and self.round["timeout"], age=now - (self.round["start"] if self.step == "go" else self.since))

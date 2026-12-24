@@ -323,6 +323,7 @@ class MirrorWithHand:
         """save_wrist(value): called when J or K turned the fixed wrist."""
         self._arm, self.hand, self.save_wrist = arm, hand, save_wrist
         self.guide = None          # guide.Guide in beginner mode
+        self.pressed = None        # the key of a button pressed with the mouse
         self.model = getattr(arm, "model", None)
         if self.model is not None:
             hand.fits = self._fits
@@ -376,6 +377,27 @@ class MirrorWithHand:
         if self.guide is not None:
             self.guide.key(key, now)
             self.guide.update(frame, now)
+
+    def typed(self, key):
+        """vision/main.py: the key for this frame. A button pressed with the mouse is its key."""
+        if key == 255 and self.pressed is not None:
+            key, self.pressed = self.pressed, None
+        return key if self.guide is None else self.guide.typed(key)
+
+    def click(self, x, y):
+        """vision/main.py: the mouse button went down here in the window."""
+        if self.guide is None or self.guide.view is None:
+            return
+        from play_view import buttons              # in vision, like all of the window
+        from play_welcome import BUTTONS
+        page = self.guide.page
+        for name, (left, top, width, height) in (BUTTONS[page] if page else buttons(self.guide.view)).items():
+            if left <= x < left + width and top <= y < top + height:
+                if page:
+                    self.guide.choose(name)
+                else:
+                    self.pressed = ord(name)
+                return
 
     @property
     def guide_view(self):

@@ -70,6 +70,9 @@ BASE_CONFIRM_DEG = 25.0           # ...consecutive readings follow each other th
 OPERATOR_Z = (0.7, 2.5)
 OVERLAP_SEGMENT = 0.35    # 2D upper arm or forearm shorter than this x shoulder width: overlapped
 OVERLAP_WRIST = 0.25      # 2D wrist closer to the shoulder than this x shoulder width: overlapped
+HOME_SPEED_DEG = 40.0      # going back to the start pose between two rounds
+HOME_NEAR = 40             # counts, 3.5 deg: near enough if a limit (a closed hand, the sag) stops it there
+HOME_UP_M, HOME_S = 0.25, 12.0   # ...first up to this palm height, over bowl and sponge; given up after this long
 RESYNC_SPEED_DEG = 30.0   # after a pause the arm catches up to the operator this slowly
 RESYNC_DONE_DEG = 4.0
 STEADY_GAP_S = 0.35       # following the hand: a few frames without depth do not start the steady window over
@@ -744,6 +747,7 @@ class MirrorControl:
         self.start_delay, self.not_before = start_delay, None
         # Beginner mode (guide.py): the arm starts, and goes on after a pause, only when told so.
         self.ask_go, self.go, self.go_until = False, False, -math.inf
+        self.homing, self.home_until = None, None   # poses still to pass on the way to the start pose
         self.near_t = -math.inf         # when the operator was last measured at a working distance
         self.last_raw = None                       # the newest angles, for the guide
         self.view_verdicts = {}
@@ -768,6 +772,45 @@ class MirrorControl:
             self._hold_here()
             self.steady = []
             self._set("WAIT", reason)
+
+    def go_home(self):
+        """Back to the start pose by itself, slowly: up, round, down. Then the next start maps the hand anew.
+
+        Same limits, stall and voltage checks as following a hand. Only when nobody reaches in (guide.py). S stops
+        it, and G lets it finish."""
+        up, home = self.follow.over(self.goal, HOME_UP_M), self.follow.over(self.home, HOME_UP_M)
+        self.homing = ([] if self.goal == self.home else [
+            pose for pose in (up and {**up, 1: self.goal[1]}, home and {**home, 1: self.home[1]}) if pose]) + [dict(self.home)]
+        self.home_until = None
+        if self.last_send is None:
+            self.last_send = self.clock()           # nothing was sent yet: right after the program starts
+        if self.state != "STOPPED":
+            if self.state == "LIVE":
+                self._hold_here()
+            self._set("HOME", "going to the start pose")
+
+    def _home_target(self):
+        """The pose to go to now, or None when it is there (or cannot get there)."""
+        if self.home_until is None:
+            self.home_until, self.home_seen = self.clock() + HOME_S, (None, 0.0)
+        if self.goal != self.home_seen[0]:
+            self.home_seen = dict(self.goal), self.clock()
+        elif self.clock() - self.home_seen[1] > 0.4 and (len(self.homing) > 1 or all(
+                abs(self.home[m] - self.goal[m]) <= HOME_NEAR for m in self.goal)):
+            self.homing.pop(0)                      # a limit keeps it from a point on the way, or from the last degrees
+            self.home_seen = None, 0.0
+        while self.homing and all(abs(self.homing[0][m] - self.goal[m]) <= (0 if len(self.homing) == 1 else 20)
+                                  for m in self.goal):
+            self.homing.pop(0)
+        if self.homing and self.clock() < self.home_until:
+            return self.homing[0]
+        there = not self.homing
+        self.homing, self.home_until = None, None
+        self._hold_here()
+        self.zero = self.start = None               # the next V sign sets where the hand is
+        self.catching_up, self.resync, self.slow_start, self.steady = set(), False, False, []
+        self._set("WAIT", "at the start pose" if there else "could not reach the start pose")
+        return None
 
     def _positions(self):
         positions = self.bus.fast_positions()
@@ -1425,7 +1468,8 @@ class MirrorControl:
             self.note = None
             self._hold_here()
         elif key in (ord("g"), ord("G")) and self.state == "STOPPED":
-            self._set("WAIT", "G pressed")
+            self._set("HOME" if self.homing else "WAIT", "G pressed")
+            self.home_until = None
             self.steady, self.note = [], None
         elif key in (ord("r"), ord("R")) and not self.absolute:
             # New operator: after the walk-in delay, their steady pose maps to where the robot
@@ -1650,7 +1694,7 @@ class MirrorControl:
                     self._status(raw, False, captured)
                     self._record(captured, raw, verdicts, None, None, skeleton, depth, distance)
                     return
-        elif self.state == "LIVE" and self.clock() - self.last_send >= INTERVAL:
+        elif self.state in ("LIVE", "HOME") and self.clock() - self.last_send >= INTERVAL:
             self.present = self._positions()
             self.stall_check_t = self.clock()
             try:
@@ -1672,14 +1716,17 @@ class MirrorControl:
                 self._hold_light(self.stall_check_t)
                 tracked, verdicts = False, {}
                 self.view_issue = f"Low supply voltage {self.volts or 0:.1f} V: check the battery"
-            elif not tracked or self.clock() - captured > MAX_GAP:
+            elif self.state == "HOME" and (target := self._home_target()) is None:
+                pass                         # there
+            elif self.state == "LIVE" and (not tracked or self.clock() - captured > MAX_GAP):
                 self._hold_here()
                 if tracked:
                     self.view_issue = "Camera frame delayed"
                     verdicts = {}
             else:
                 recovery = self.recovered if self.recover_elbow else None
-                target = self._target(fresh_joints if recovery is None else fresh_joints | {"elbow"}, recovery)
+                if self.state == "LIVE":
+                    target = self._target(fresh_joints if recovery is None else fresh_joints | {"elbow"}, recovery)
                 if recovery is not None:
                     verdicts["elbow"] = "overlap_estimate"
                 # Speed limit from the real time since the last write (frames are irregular),
@@ -1692,6 +1739,8 @@ class MirrorControl:
                     name = NAMES[m - 1]
                     slow = name in self.catching_up or (self.follow and self.catching_up) or (name == "elbow" and recovery is not None)
                     speed = min(self.speed_counts, RESYNC_SPEED_DEG * COUNTS_PER_DEG) if slow else self.speed_counts
+                    if self.state == "HOME":
+                        speed = min(self.speed_counts, HOME_SPEED_DEG * COUNTS_PER_DEG)
                     age = captured - self.returned_at.get(name, -math.inf)
                     if age < 0.08:
                         initial = min(speed, RESYNC_SPEED_DEG * COUNTS_PER_DEG)
@@ -1739,7 +1788,7 @@ class MirrorControl:
                 if self.landing:             # a part of an allowed step can leave the limits by a few mm
                     step = self._inside(step)
                 step = self._on_the_way(step)
-                if self.follow is not None and not self.edge:
+                if self.follow is not None and not self.edge and self.state == "LIVE":
                     self.edge = list(self.follow.limited)
                 if step != self.goal:
                     if step[2] > self.goal[2]:
@@ -1753,7 +1802,7 @@ class MirrorControl:
                     if (n in self.catching_up and n in fresh_joints
                             and abs(target[m] - self.goal[m]) <= RESYNC_DONE_DEG * COUNTS_PER_DEG):
                         self.catching_up.discard(n)
-                if self.slow_start:       # until the hand has moved and all joints, the wrist too, are there
+                if self.slow_start and self.state == "LIVE":       # until the hand has moved and all joints, the wrist too, are there
                     if self.follow.waiting or any(abs(target[m] - self.goal[m]) > RESYNC_DONE_DEG * COUNTS_PER_DEG
                                                   for m in self.goal):
                         self.catching_up = set(self.used)

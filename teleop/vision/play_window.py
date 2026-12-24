@@ -9,20 +9,11 @@ import numpy as np
 
 import ui_kit
 from play_view import draw_play
+from play_welcome import draw_welcome
 
 SIZE = (608, 1624)
 WEAK_V = 10.5
 FINE, WAITING, BONE = (150, 200, 60), (60, 170, 250), (255, 255, 255)       # BGR
-
-
-def _keys(g):
-    """The keys of the person beside the operator, for this moment."""
-    if g.practising:
-        return "T  Skip practice"
-    if g.left is not None:
-        return "2  In the bowl     1  Only lifted     0  Missed     T  Redo"
-    keys = [] if g.placed or len(g.results) >= g.rounds else ["P  Sponge is back, hands are out"]
-    return "     ".join(keys + ["2 / 1 / 0  Correct the result     T  Redo"] * bool(g.results)) or None
 
 
 def _skeleton(img, arm, filtered, live_now):
@@ -74,10 +65,12 @@ def render_play(image, arm, live, fps, elapsed_ms, filtered=True, recording=Fals
     _skeleton(camera, arm, filtered, live.state == "LIVE")
     g = copy.copy(live.guide_view)
     g.camera, g.robot, g.warn = camera, _upright(picture(live)), _warning(live)
-    g.keys = _keys(g)
     g.fps, g.recording, g.fault = fps, recording, bool(live.fault)
     seconds = int(elapsed_ms / 1000)
     g.clock = f"{seconds // 60:02d}:{seconds % 60:02d}"
     out = np.empty((*SIZE, 3), np.uint8)
+    if g.step == "welcome":
+        draw_welcome(out, g, ui_kit, g.t)
+        return out
     draw_play(out, g, ui_kit)
     return out
