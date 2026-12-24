@@ -322,6 +322,7 @@ class MirrorWithHand:
     def __init__(self, arm, hand, save_wrist=None):
         """save_wrist(value): called when J or K turned the fixed wrist."""
         self._arm, self.hand, self.save_wrist = arm, hand, save_wrist
+        self.guide = None          # guide.Guide in beginner mode
         self.model = getattr(arm, "model", None)
         if self.model is not None:
             hand.fits = self._fits
@@ -372,3 +373,11 @@ class MirrorWithHand:
         self.hand.update(frame, now, paused=self._arm.state != "LIVE" or tracking not in ("LIVE", "PARTIAL"))
         if self.model is not None and self.hand.sent:      # before that the wrist servo has no power
             self.model.set_hand(self.hand.fingers, self.hand.wrist_value if self.hand.wrist else None)
+        if self.guide is not None:
+            if key in (ord("r"), ord("R")):
+                self.guide.new_operator()
+            self.guide.update(frame, now)
+
+    @property
+    def guide_view(self):
+        return None if self.guide is None else self.guide.view

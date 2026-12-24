@@ -41,8 +41,8 @@ class MenuTests(unittest.TestCase):
 
     def test_mirror_choices_and_saved_wrist(self):
         ran, _ = self.use(["2", "w", "180", "2", "3", "w", "abc", "q"], [state()])
-        self.assertEqual(ran, [("mirror-hand", "--auto-start", "--fix-wrist", "0"),
-                               ("mirror-hand", "--auto-start", "--fix-wrist", "180"),
+        self.assertEqual(ran, [("mirror-hand", "--auto-start", "--fix-wrist", "0", "--guide"),
+                               ("mirror-hand", "--auto-start", "--fix-wrist", "180", "--guide"),
                                ("mirror-hand", "--auto-start", "--fix-wrist", "10", "--twist-wrist", "90")])
         self.assertEqual(self.saved, 180)
 
@@ -63,7 +63,7 @@ class MenuTests(unittest.TestCase):
         self.assertEqual([r[0] for r in ran], ["release", "go-pose"])
 
     def test_mirroring_chosen_while_holding(self):
-        for code, options in ((12, ("--fix-wrist", "0")), (13, ("--fix-wrist", "10", "--twist-wrist", "90"))):
+        for code, options in ((12, ("--fix-wrist", "0", "--guide")), (13, ("--fix-wrist", "10", "--twist-wrist", "90"))):
             ran = []
             with redirect_stdout(io.StringIO()), patch.object(menu.cable_limits, "load", return_value=CABLE):
                 m = menu.Menu("p", lambda _: "1", lambda *a: ran.append(a) or (code if a[0] == "go-pose" else 0),

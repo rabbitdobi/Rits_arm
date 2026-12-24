@@ -36,6 +36,7 @@ def snapshot(live):
         value = getattr(live, n)
         view[n] = None if value is None else type(value)(value)
     view["hand_status"] = getattr(live, "hand_status", None)
+    view["guide_view"] = getattr(live, "guide_view", None)       # made anew every frame
     view["wrist_fixed"] = getattr(live, "wrist_fixed", None)
     view["model"] = copy.copy(getattr(live, "model", None))      # with the hand as it is now
     return SimpleNamespace(**view)
@@ -52,6 +53,9 @@ def draw(job):
         image = image.copy()
         cv2.rectangle(image, (x0, y0), (x0 + side, y0 + side), colour, 2)
     live = job["live"]
+    if getattr(live, "guide_view", None) is not None and job["view"] != "Pose":
+        from play_window import render_play
+        return render_play(image, job["arm"], live, job["fps"], job["elapsed_ms"], job["filtered"], job["recording"])
     return render_mirror(image, job["arm"], live, job["fps"], job["elapsed_ms"],
                          job["filtered"], job["view"], job["recording"])
 

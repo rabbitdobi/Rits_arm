@@ -25,7 +25,8 @@ LOW_VOLTS, WEAK_VOLTS = 11.0, 11.6      # below the first, mirroring refuses to 
 LOW_VOLTS_HELD = 10.6                    # the same with the arm locked: it already draws current
 KEYS = """
   1  go to the start pose        THE ARM MOVES BY ITSELF
-  2  mirror, wrist fixed at {wrist:<3}  THE ARM MOVES BY ITSELF, then follows you (cup)
+  2  play: show a V to start     THE ARM MOVES BY ITSELF to its start, then waits for a V sign (wrist {wrist})
+  o  the same, old window        THE ARM MOVES BY ITSELF, then follows you without a sign
   3  mirror, twist to turn       the same; rest your arm and twist it: hand sideways (bottle), or back
   4  set a pose by hand          lock joint by joint; s saves a new start pose
   c  calibrate                   after mounting: side, base range, start pose
@@ -186,7 +187,8 @@ class Menu:
         show(state, cable)
         print(KEYS.format(wrist=self.wrist))
         key = self.ask("> ").strip().lower()
-        moves = {"1": ("go-pose",), "2": ("mirror-hand", "--auto-start", "--fix-wrist", str(self.wrist)),
+        moves = {"1": ("go-pose",), "2": ("mirror-hand", "--auto-start", "--fix-wrist", str(self.wrist), "--guide"),
+                 "o": ("mirror-hand", "--auto-start", "--fix-wrist", str(self.wrist)),
                  "3": ("mirror-hand", "--auto-start", "--fix-wrist", PALM_DOWN, "--twist-wrist", SIDE), "4": ("lock-pose",), "c": ("calibrate",),
                  "m": ("measure-model",)}
         steps = {"r": "release", "b": "reboot-motors", "u": "upload"}

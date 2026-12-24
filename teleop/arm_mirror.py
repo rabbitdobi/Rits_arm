@@ -725,6 +725,9 @@ class MirrorControl:
         self.base_prev = None     # time of the last base update (for the slow settle)
         self.joining = {}         # joint -> recent readings, while a joint with no zero yet joins
         self.start_delay, self.not_before = start_delay, None
+        # Beginner mode (guide.py): the arm starts, and goes on after a pause, only when told so.
+        self.ask_go, self.go, self.go_until = False, False, -math.inf
+        self.last_raw = None                       # the newest angles, for the guide
         self.view_verdicts = {}
         self.view_issue = None
         self.view_distance = None
@@ -733,6 +736,12 @@ class MirrorControl:
     # -- helpers -------------------------------------------------------------------------
     def _set(self, state, reason):
         self.state, self.reason = state, reason
+        self.go = False                            # used up by the start, and by every pause and stop
+
+    def give_go(self, until):
+        """Beginner mode: the operator gave the sign. Only a waiting arm takes it, and only for a while."""
+        if self.state == "WAIT":
+            self.go, self.go_until = True, until
 
     def _positions(self):
         positions = self.bus.fast_positions()
@@ -1448,6 +1457,7 @@ class MirrorControl:
         in_range = distance is not None and OPERATOR_Z[0] <= distance <= OPERATOR_Z[1]
         usable = depth if in_range else {k: v for k, v in depth.items() if k != "base"}
         raw, self.source = self.fusion(skeleton, usable, checked_depth=checked_depth, dt=dt)
+        self.last_raw = raw
         # Keep skeleton.base in the camera frame for offline comparison. Correct
         # before collecting the neutral window, using the same frame as arm_heading.
         self.torso = None
@@ -1574,7 +1584,9 @@ class MirrorControl:
         if self.state == "WAIT":
             first = self.zero is None
             usable = tracked_all if first else any(seen[n] for n in self.used)
-            if captured < self.not_before:
+            if self.go and self.clock() > self.go_until:
+                self.go = False                    # not steady in time: ask again
+            if captured < self.not_before or (self.ask_go and not self.go):
                 self.steady = []
             elif usable:
                 self.steady.append((captured, raw))

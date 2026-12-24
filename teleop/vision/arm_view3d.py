@@ -150,8 +150,25 @@ def _draw(img, live):
     label(img, note, WIDTH - 24, 34, .45, GOLD if old or live.present is None else MUTED, True)
     room = model.margins(pose)
     x, y, w, h = VIEW
-    canvas = img[y:y + h, x:x + w]          # nothing outside it is painted over
-    canvas[:] = BG
+    low = _scene(img[y:y + h, x:x + w], live, model, pose, room, BG)       # nothing outside it is painted over
+    _bar(img, 396, "Room under a closed hand", low, model.clear, .30, room["table"], True)
+    _bar(img, 442, "Palm from the base", model.points(pose)["palm"][0], REACH, .45, room["reach"], False)
+
+
+def picture(live, background=(255, 255, 255)):
+    """Only the 3D part, on another background; None if it cannot be drawn."""
+    canvas = np.empty((VIEW[3], VIEW[2], 3), np.uint8)
+    try:
+        pose = live.present or live.goal
+        _scene(canvas, live, live.model, pose, live.model.margins(pose), background, note=False)
+        return canvas
+    except Exception:  # noqa: BLE001 - as in draw_robot: never a reason to stop the arm
+        return None
+
+
+def _scene(canvas, live, model, pose, room, background, note=True):
+    """The arm on the table. Returns the height of its lowest point."""
+    canvas[:] = background
     angle = (pose[1] - live.home[1]) * TURN
     _table(canvas, model, live, angle, GOLD if room["reach"] <= NEAR else (150, 120, 60))
     parts = [(_turned(p, angle), faces, colour) for p, faces, colour in
@@ -186,9 +203,9 @@ def _draw(img, live):
     top, foot = _px(_turned(np.array(((out, 0, low), (out, 0, 0.0))), angle))
     cv2.line(canvas, tuple(map(int, top)), tuple(map(int, foot)), colour, 3, AA)
     cv2.circle(canvas, tuple(map(int, foot)), 4, colour, -1, AA)
-    label(canvas, "blue line = goal", 24, 22, .42, BLUE)
-    _bar(img, 396, "Room under a closed hand", low, model.clear, .30, room["table"], True)
-    _bar(img, 442, "Palm from the base", model.points(pose)["palm"][0], REACH, .45, room["reach"], False)
+    if note:
+        label(canvas, "blue line = goal", 24, 22, .42, BLUE)
+    return low
 
 
 def draw_robot(out, live):

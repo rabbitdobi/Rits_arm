@@ -296,6 +296,9 @@ def arguments():
     mirror.add_argument("--twist-wrist", type=int, nargs="?", const=90, metavar="VALUE",
                         help="With --fix-wrist: a clear twist of your resting forearm turns the hand to VALUE "
                              "(default 90, sideways) and back; K and J do the same")
+    mirror.add_argument("--guide", action="store_true",
+                        help="A V sign starts the arm, and again after every pause; a simple window leads through one "
+                             "grasp. Needs --hand-port and the arm over the top")
     mirror.add_argument("--wrist-sign", type=int, choices=(1, -1), default=1,
                         help="-1 swaps which wrist stop the robot uses for 'palm to camera'")
     mirror.add_argument("--wrist-gain", type=float, default=1.0,
@@ -377,6 +380,8 @@ def arguments():
             parser.error("--fix-wrist needs --hand-port and cannot be combined with --no-wrist")
         if not -1 <= args.fix_wrist <= 180:
             parser.error("--fix-wrist takes a value from 0 to 180")
+    if args.command == "mirror" and args.guide and (args.hand_port is None or args.by_joint or args.absolute):
+        parser.error("--guide needs --hand-port, and neither --by-joint nor --absolute")
     if args.command == "mirror" and args.twist_wrist is not None:
         if args.fix_wrist is None or not 0 <= args.twist_wrist <= 180:
             parser.error("--twist-wrist takes a value from 0 to 180 and needs --fix-wrist")
@@ -662,8 +667,9 @@ def run_mirror(bus, limits, args, stack):
                                        wrist_sign=args.wrist_sign, wrist_gain=args.wrist_gain,
                                        hand_roi=not args.no_hand_roi, steady=True, wrist_fixed=wrist_fixed, wrist_side=args.twist_wrist,
                                        wrist_ref="camera" if args.camera_wrist else "elbow"))) + "\n")
-    print(f"Motors locked; you can let go. Walk ~1.5 m back within 5 s and hold your right arm still;\n"
-          f"mirroring starts by itself. Log: {log_path}")
+    print("Motors locked; you can let go. " + (
+        "Sit down in view and show a V sign: the arm waits for it." if args.guide else
+        "Walk ~1.5 m back within 5 s and hold your right arm still;\nmirroring starts by itself.") + f" Log: {log_path}")
     from main import parse_args, run
 
     def hold_on_exit():
@@ -696,12 +702,15 @@ def run_mirror(bus, limits, args, stack):
 
     # One joint alone (the menu's t) and the arm under its base are still copied joint by joint.
     by_hand = bus.over and set(args.joints) == set(JOINTS) and not args.by_joint and not args.recover_elbow
+    if args.guide and not by_hand:
+        print("The V sign and its window need all joints and the arm over the top: starting without them.")
+        args.guide = False
     if by_hand:
         print(f"The robot's palm copies the path of your hand, {args.hand_scale:g} cm per cm, and stays level. "
               "--by-joint copies each joint instead.")
     live = MirrorControl(bus, limits, sorted(args.joints) if by_hand else args.joints, args.signs, args.gains, args.range_deg,
                          args.speed_deg, goal=goal, log=lambda line: log_file.write(line + "\n"),
-                         start_delay=5.0, robot_zero=robot_zero,
+                         start_delay=0.0 if args.guide else 5.0, robot_zero=robot_zero,
                          shoulder_down_deg=args.shoulder_down_deg or None,
                          shoulder_board=args.shoulder_board or None,
                          elbow_consensus=args.elbow_consensus,
@@ -734,6 +743,9 @@ def run_mirror(bus, limits, args, stack):
         # J and K turn the fixed wrist; the menu starts with that angle the next time.
         from menu import save_wrist
         controller = MirrorWithHand(live, hand, save_wrist)
+        if args.guide:
+            from guide import Guide
+            controller.guide = Guide(live, hand)
     if args.log_depth_patches:
         vision.append("--log-depth-patches")
     if args.no_parallel_hand:
