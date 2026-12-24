@@ -372,5 +372,3 @@ class MirrorWithHand:
         self.hand.update(frame, now, paused=self._arm.state != "LIVE" or tracking not in ("LIVE", "PARTIAL"))
         if self.model is not None and self.hand.sent:      # before that the wrist servo has no power
             self.model.set_hand(self.hand.fingers, self.hand.wrist_value if self.hand.wrist else None)
-        if getattr(self._arm, "follow", None) is not None:
-            self._arm.follow.holding = self.hand._holding()

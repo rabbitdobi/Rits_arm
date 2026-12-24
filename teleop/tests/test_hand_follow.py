@@ -127,7 +127,6 @@ class GeometryTests(unittest.TestCase):
         zero = dict(base=0, shoulder=0, elbow=0)
         for i in range(21):
             follow.target(START, zero, dict(base=6 * i, shoulder=0, elbow=135 * i / 20))
-        follow.still()                                             # without the lead of the movement before
         bases = [follow.target(START, zero, dict(base=120, shoulder=0, elbow=135))[1] for _ in range(80)]
         self.assertLess(max(bases) - min(bases), 12)
 
@@ -141,28 +140,11 @@ class GeometryTests(unittest.TestCase):
         self.assertLess(abs(m.pitch(pose) - m.pitch(start)), .06)
 
 
-class LeadTests(unittest.TestCase):
+class SteadyTests(unittest.TestCase):
     ZERO = dict(base=0, shoulder=-20, elbow=60)
 
     def go(self, follow, path):
         return [follow.target(START, self.ZERO, dict(self.ZERO, shoulder=v), dt=.066) for v in path]
-
-    def test_the_goal_runs_ahead_of_a_moving_hand_and_ends_at_the_same_place(self):
-        up = [-20 + 2.5 * i for i in range(8)]
-        plain, leading = HandFollow(model()), HandFollow(model())
-        plain.holding = True                                       # with something in the hand: no lead
-        a, b = self.go(plain, up), self.go(leading, up)
-        self.assertGreater(palm(b[-1])[2] - palm(a[-1])[2], .01)
-        self.assertLess(palm(b[-1])[2] - palm(a[-1])[2], .051)
-        a, b = self.go(plain, [up[-1]] * 15), self.go(leading, [up[-1]] * 15)
-        self.assertEqual(a[-1], b[-1])
-
-    def test_noise_of_a_resting_hand_gets_no_lead(self):
-        rng = random.Random(2)
-        noise = [-20 + rng.uniform(-.2, .2) for _ in range(100)]
-        plain, leading = HandFollow(model()), HandFollow(model())
-        plain.holding = True
-        self.assertEqual(self.go(plain, noise), self.go(leading, noise))
 
     def test_a_resting_hand_gives_a_resting_arm(self):
         # As measured on 2026-12-24: the resting hand reads about 1 cm (1 deg) to and fro.
@@ -177,6 +159,14 @@ class LeadTests(unittest.TestCase):
         self.assertLess(way(ups), .35 * way(hand))
         self.assertLess(max(ups) - min(ups), .75 * (max(hand) - min(hand)))
 
+    def test_a_moving_hand_does_not_shake_the_goal_more_than_itself(self):
+        # 2026-12-24: running ahead of the hand made the camera's noise 1.6 times larger on its way to the goal.
+        rng = random.Random(6)
+        path = [-20 + 15 * math.sin(i / 12) + rng.gauss(0, .7) for i in range(300)]
+        shake = lambda v: math.sqrt(sum((a - 2 * b + c) ** 2 for a, b, c in zip(v, v[1:], v[2:])))
+        goal = [palm(p)[2] for p in self.go(HandFollow(model()), path)]
+        self.assertLess(shake(goal), 1.05 * shake([SCALE * hand_at(0, v, 60)[2] for v in path]))
+
     def test_slow_small_corrections_arrive(self):
         follow = HandFollow(model())
         self.go(follow, [-20 + 2 * i for i in range(6)])
@@ -184,20 +174,6 @@ class LeadTests(unittest.TestCase):
         after = palm(self.go(follow, [-10 - .2 * i for i in range(26)] + [-15] * 20)[-1])[2]      # 5 deg in 1.7 s
         want = SCALE * (hand_at(0, -10, 60)[2] - hand_at(0, -15, 60)[2])
         self.assertAlmostEqual(before - after, want, delta=ROPE_M + .001)
-
-    def test_no_lead_from_before_a_pause(self):
-        follow = HandFollow(model())
-        self.go(follow, [-20 + 2.5 * i for i in range(8)])
-        follow.still()
-        self.go(follow, [30])
-        self.assertEqual(follow.speed, (0, 0, 0))
-
-    def test_moving_at_a_limit_leaves_no_offset(self):
-        # The slip is kept, so it must not take up the lead.
-        plain, leading = HandFollow(model()), HandFollow(model())
-        plain.holding = True
-        path = [-20 - 2 * i for i in range(20)] + [-60 + 3 * i for i in range(14)] + [-20] * 12
-        self.assertLess(math.dist(palm(self.go(plain, path)[-1]), palm(self.go(leading, path)[-1])), .003)
 
 
 class FollowRig(IdentityElbow):

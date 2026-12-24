@@ -119,7 +119,10 @@ VOLT_HOLDS = 3            # this many holds within VOLT_WINDOW_S: stop until G
 VOLT_WINDOW_S = 30.0
 ON_THE_WAY = 0.015        # m above the model's 2 cm: from here down only gently (0.3 s more to grasping height), so
                           # that a sagging arm on its way keeps the room for a fist
-FOLLOW_SHARE = 0.95       # following the hand: part of the way to the target sent per FRAME_S (0.7 cost 20 ms more)
+# Following the hand, less smoothing shakes: with 0.95 and 0.65 the fingertips shook 0.49 instead of 0.38 cm in
+# replays of four runs of 2026-12-24, and the palm came 30 ms earlier.
+FOLLOW_SHARE = 0.7        # part of the way to the target sent per FRAME_S
+FOLLOW_MIX = 0.5          # weight of the newest reading (SMOOTHING, joint by joint)
 LIFT_LEAD = int(9 * 4096 / 360)  # following the hand, the shoulder may be sent this far above where it is
 RECOVER_REACH_M = 0.02    # from outside two limits at once the palm may go this much further out on its way back
 STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
@@ -575,7 +578,7 @@ class AngleFilter:
     def _confirms(self, candidate):
         return self.suspect is not None and abs(candidate - self.suspect) <= CONFIRM_DEG
 
-    def update(self, sample, dt=FRAME_S):
+    def update(self, sample, dt=FRAME_S, mix=SMOOTHING):
         verdict = self.check(sample, dt)
         if sample is None:
             self.recent, self.suspect = [], None
@@ -593,7 +596,7 @@ class AngleFilter:
             # more, perhaps one wrong reading) no weight.
             ahead = unwrapped - candidate
             candidate += 0.8 * ahead * max(0.0, 1 - abs(ahead) / 20)
-        self.value = candidate if self.value is None else self.value + per_frame(SMOOTHING, dt) * (candidate - self.value)
+        self.value = candidate if self.value is None else self.value + per_frame(mix, dt) * (candidate - self.value)
         return verdict
 
 
@@ -1539,7 +1542,7 @@ class MirrorControl:
                         # returning joint, without discarding valid tracking frames.
                         self.returned_at[n] = captured
                     previous = self.filters[n].value
-                    self.filters[n].update(raw[n], dt)
+                    self.filters[n].update(raw[n], dt, SMOOTHING if self.follow is None else FOLLOW_MIX)
                     if self.depth_guard and n == "elbow" and self.source.get(n) == "fused":
                         self.filters[n].value = damp_elbow(
                             previous, self.filters[n].value, elapsed, self.depth_status)

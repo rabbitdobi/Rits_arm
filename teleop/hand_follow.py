@@ -38,13 +38,8 @@ NET_S = 0.20
 REST_SPEED, MOVE_SPEED = 0.05, 0.15   # robot palm, m/s
 ROPE_M = 0.005                    # robot palm
 REST_MIX = 0.5                    # weight of the newest place of a resting hand
-# The motors follow their goals about 0.15 s late (2026-12-24 logs: 0.18 of the 0.26 s between hand and
-# palm). So the goal runs ahead of a moving hand by its speed times LEAD_S; a slow or still hand gets none,
-# or its noise would be made larger.
-LEAD_S = 0.15
-LEAD_MAX = 0.05                   # never further ahead than this (robot palm)
-LEAD_FROM, LEAD_FULL = 0.04, 0.12  # speeds over NET_S, m/s: none below the first, all of it above the second
-LEAD_MIX = 0.5                    # weight of the newest speed
+# No running ahead of a moving hand to make up for the motors' delay (tried 2026-12-24, 19:20 to 20:00): the
+# noise of the camera ran ahead too, and the fingertips shook twice as much, 0.9 instead of 0.46 cm.
 SLIP = 0.10                       # at most this fast (robot m/s): a short wrong reading shifts little
 
 
@@ -90,7 +85,6 @@ class HandFollow:
         self.model, self.scale, self.tilting = model, scale, tilting
         self.level = None             # the hand's pitch near the table; a new operator (R) keeps it
         self.limited = []             # limits that kept the palm from following the hand
-        self.holding = False          # something is in the hand: no lead, a sponge was flung off by a fast lift
         self.reset()
 
     def reset(self):
@@ -101,28 +95,16 @@ class HandFollow:
 
     def still(self):
         """The arm was stopped or the hand not seen: its speed is not known."""
-        self.before, self.speed, self.calm = None, (0.0, 0.0, 0.0), None
+        self.calm = None
         self.path, self.time, self.net = [], 0.0, 0.0      # places of the last NET_S; the speed over them
 
     def _watch(self, moved, dt):
-        """Note the hand's place, its speed now (noisy) and over NET_S (sure)."""
-        if self.before is not None:
-            self.speed = tuple(v + LEAD_MIX * ((m - b) / max(dt, 0.02) - v)
-                               for v, m, b in zip(self.speed, moved, self.before))
-        self.before = moved
+        """Note the hand's place and its speed over NET_S."""
         self.time += dt
         self.path.append((self.time, moved))
         while len(self.path) > 2 and self.path[1][0] <= self.time - NET_S:
             self.path.pop(0)
         self.net = math.dist(moved, self.path[0][1]) / max(self.time - self.path[0][0], NET_S)
-
-    def _lead(self):
-        """How far the goal runs ahead of the hand, to make up for the motors' delay."""
-        size = math.hypot(*self.speed)
-        if self.holding or self.net <= LEAD_FROM or not size:
-            return 0.0, 0.0, 0.0
-        ahead = min(LEAD_S * min(1.0, (self.net - LEAD_FROM) / (LEAD_FULL - LEAD_FROM)), LEAD_MAX / size)
-        return tuple(ahead * v for v in self.speed)
 
     def _steady(self, moved, dt):
         """The hand's place without the noise of a resting hand; unchanged while it moves."""
@@ -155,7 +137,6 @@ class HandFollow:
         x, y, z = hand_at(turn, now["shoulder"], now["elbow"])
         moved = tuple(self.scale * d for d in (x - x0, y - y0, z - z0))
         self._watch(moved, dt)
-        lead = self._lead()
         self.last = moved = self._steady(moved, dt)
         self.waiting = moved == (0.0, 0.0, 0.0) and self.slip == [0.0, 0.0, 0.0]
         if self.waiting:
@@ -178,12 +159,6 @@ class HandFollow:
                 gap[:2] = ahead - want[0], 0.0
             part = min(1.0, SLIP * dt / max(math.hypot(*gap), 1e-9))
             self.slip = [s + part * g for s, g in zip(self.slip, gap)]
-        if any(lead):                             # after the slip, which must not keep it
-            limited = self.limited
-            sooner, turned, _ = self._place([w + a for w, a in zip(want, lead)], pitch)
-            self.limited = limited
-            if sooner is not None:
-                pose, angle = sooner, turned
         return {1: start[1] + round(sign * angle * 2048 / math.pi), **pose}
 
     def _place(self, want, pitch):
