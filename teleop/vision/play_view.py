@@ -29,6 +29,7 @@ BAR_X, BAR_Y, BAR_W, BAR_H = 20, 518, 1584, 72
 # Buttons for the mouse: the key each one stands for, and its place
 BAR_BUTTONS = {"s": (34, 528, 180, 52), "g": (230, 528, 158, 52), "r": (402, 528, 194, 52), "q": (610, 528, 116, 52)}
 SKIP = (746, 528, 220, 52)                 # key T, during the practice
+TRACKING = (ROB_X + 16, 424, ROB_W - 32, 60)        # key A, while the arm waits at its start
 RESUME = (GUIDE_CX - 200, GUIDE_Y + 396, 400, 68)      # key G, after a stop
 
 # Core surfaces & text (BGR)
@@ -868,6 +869,20 @@ def _draw_robot_panel(out, g, ui, step):
     )
 
 
+def _draw_tracking(out, g, ui):
+    """Which version of following the arm uses (guide.VERSIONS): a button while it can be changed, else only told."""
+    tracking = _get(g, "tracking", None)
+    if not isinstance(tracking, (list, tuple)) or len(tracking) != 2:
+        return
+    name, about = (_ascii(v) for v in tracking)
+    x, y, w, h = TRACKING
+    ui.text(out, about, x + w // 2, y - 9, 15, INK_SECONDARY, weight=600, align="center", width=w)
+    if _get(g, "may_change", False) is True:
+        draw_button(out, ui, TRACKING, name, "A", style="quiet" if name.startswith("V1") else "main")
+    else:
+        ui.text(out, name, x + w // 2, y + 34, 19, INK_SECONDARY, weight=700, align="center", width=w - 20)
+
+
 def _skips(g):
     return _get(g, "practising", False) is True and _ascii(_get(g, "step", "")).lower() not in ("stopped", "home", "")
 
@@ -876,6 +891,8 @@ def buttons(g):
     """{key: (x, y, w, h)} of everything that can be pressed now; hand_link.py asks for it on a click."""
     step = _ascii(_get(g, "step", "")).lower()
     now = {**BAR_BUTTONS, **({"t": SKIP} if _skips(g) else {}), **BUTTONS.get(step, {})}
+    if _get(g, "may_change", False) is True:
+        now["a"] = TRACKING
     if step == "stopped":
         now["G"] = RESUME                     # beside the small one in the bar
     return now
@@ -976,6 +993,7 @@ def draw_play(out, g, ui):
     _draw_camera_panel(out, g, ui, step, progress, seconds, t, message)
     _draw_guide_panel(out, g, ui, step, progress, seconds, t, message)
     _draw_robot_panel(out, g, ui, step)
+    _draw_tracking(out, g, ui)
     _draw_bottom_bar(out, g, ui, fault)
 
     return None

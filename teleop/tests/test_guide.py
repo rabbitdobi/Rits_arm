@@ -3,12 +3,13 @@ import sys
 import json
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 import linux_teleop
-from guide import FEEL, FEEL_KEEP, FEEL_MOST_S, HOLD_S, JUDGE_S, NAME_LETTERS, NOTICE, ROUND_S, Guide, is_rock, is_v
+from guide import FEEL, FEEL_KEEP, FEEL_MOST_S, HOLD_S, JUDGE_S, NAME_LETTERS, NOTICE, ROUND_S, VERSIONS, Guide, is_rock, is_v
 from hand_link import HandLink, MirrorWithHand
 from test_arm_mirror import world
 import arm_side
@@ -519,6 +520,47 @@ class GuideTests(GuideRig):
         self.mouse("r")
         self.assertEqual((self.guide.page, self.guide.person), ("who", 4))
 
+    def test_the_way_of_following_changes_only_while_the_arm_waits_at_its_start(self):
+        from play_view import buttons
+        self.to_rounds()
+        self.show(OPEN, seconds=.3)
+        self.assertEqual((self.guide.tracking, self.arm.follow.lifts, self.guide.view.tracking), ("V1", False, VERSIONS["V1"]))
+        self.mouse("a")
+        self.assertEqual((self.guide.tracking, self.arm.follow.lifts), ("V2", True))
+        self.mouse("a")
+        self.key("a")
+        self.assertEqual((self.guide.tracking, self.arm.follow.lifts), ("V2", True))
+        self.guide.round = dict(start=0, end=None)                  # within a round, also while the arm waits
+        self.assertFalse(self.guide.may_change())
+        self.guide.round = None
+        for state in ("LIVE", "HOME", "STOPPED"):
+            with patch.object(self.arm, "state", state):
+                self.assertFalse(self.guide.may_change(), state)
+                self.guide._change_tracking(self.r.t)
+        self.assertEqual(self.guide.tracking, "V2")
+        self.assertTrue(self.guide.may_change())
+        with patch.object(self.arm, "present", {**self.arm.home, 2: self.arm.home[2] + 137}):      # it did not get home
+            self.assertFalse(self.guide.may_change())
+        self.guide.new_operator()                                   # the next person keeps it
+        self.assertEqual((self.guide.tracking, self.guide.may_change()), ("V2", False))
+        self.assertIn("a", buttons(SimpleNamespace(step="next", may_change=True)))
+        self.assertNotIn("a", buttons(SimpleNamespace(step="go", may_change=False)))
+
+    @unittest.skipIf(cv2 is None, "needs OpenCV")
+    def test_the_way_of_following_is_always_shown(self):
+        import numpy as np
+        import ui_kit
+        from play_view import TRACKING, draw_play
+        x, y, w, h = TRACKING
+        seen = []
+        for tracking, may in ((None, False), (VERSIONS["V1"], True), (VERSIONS["V2"], True), (VERSIONS["V1"], False), (VERSIONS["V2"], False)):
+            out = np.zeros((608, 1624, 3), np.uint8)
+            draw_play(out, SimpleNamespace(step="next", tracking=tracking, may_change=may, t=0.0), ui_kit)
+            seen.append(out[y:y + h, x:x + w].copy())
+        for i, a in enumerate(seen):
+            for b in seen[i + 1:]:
+                self.assertTrue((a != b).any())
+
     def test_stop_and_resume_with_the_mouse(self):
         self.start()
         self.mouse("s")
@@ -542,7 +584,7 @@ class GuideTests(GuideRig):
         from types import SimpleNamespace
         from play_view import buttons
         from play_welcome import BUTTONS
-        pages = [buttons(SimpleNamespace(step=step, practising=p)) for p in (False, True) for step in
+        pages = [buttons(SimpleNamespace(step=step, practising=p, may_change=True)) for p in (False, True) for step in
                  ("sign", "go", "judge", "reset", "next", "home", "result", "final", "cheer", "stopped", "lost")]
         for page in pages + list(BUTTONS.values()):
             for a, (x, y, w, h) in page.items():

@@ -13,7 +13,7 @@ import linux_teleop
 from arm_mirror import AngleFilter, MirrorControl
 from arm_model import BENCH, CLEAR, GOOD_START, REACH, TURN, ArmModel
 from hand_link import HandLink, MirrorWithHand
-from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, ROPE_M, JUMP_M, JUMP_SIDE_M, SCALE, WIDE, Grasp, HandFollow, HandPlace, hand_at, tilt
+from hand_follow import CARRY_OUT, CARRY_UP, HANGS_M, Carry, grip, TILT_FREE, TILT_UP, WRIST_FOLD, ROPE_M, JUMP_M, JUMP_SIDE_M, SCALE, WIDE, Grasp, HandFollow, HandPlace, hand_at, tilt
 from test_arm_mirror import IdentityElbow, Rig, hide_wrist, world
 
 START = {1: 1450, **GOOD_START}
@@ -479,6 +479,209 @@ class GraspTests(FollowRig):
 
     def test_without_fingers_nothing_changes(self):
         self.assertEqual([p[0] for p in self.places([(None, x, 0) for x in (0, .1, .3)])], [0, .1, .3])
+
+
+class CarryTests(FollowRig):
+    """2026-12-24 22:29 to 22:58: with the sponge in the hand the palm stayed low and scraped along the bowl."""
+    hand = staticmethod(GraspTests.hand)
+
+    def rig(self, **kw):
+        r = super().rig(**kw)
+        r.c.follow.lifts = True
+        return r
+
+    def test_the_old_way_is_the_default_and_keeps_nothing(self):
+        r = FollowRig.rig(self)
+        self.assertFalse(r.c.follow.lifts)
+        self.grasped(r)
+        self.assertEqual((r.c.follow.carry.height, r.c.follow.carry.most_out), (None, REACH))
+        r.run([self.hand(5, up=.02)] * 30, dt=.07)
+        self.assertLess(palm(r.state)[2], .16)
+
+    def grasped(self, r, up=.12):
+        r.run([self.hand(170, up=-.03 * min(i, 10) / 10) for i in range(20)], dt=.07)
+        r.run([self.hand(5, up=-.03)] * 12, dt=.07)
+        r.run([self.hand(5, up=-.03 + (up + .03) * min(i, 15) / 15) for i in range(25)], dt=.07)
+        return palm(r.state)[2]
+
+    def test_a_sinking_hand_does_not_lower_the_sponge(self):
+        r = self.rig()
+        high = self.grasped(r)
+        self.assertGreater(high, .20)
+        for i in range(30):                                     # to the left, and 9 cm down
+            r.run([self.hand(5, up=.12 - .003 * i, side=.006 * i)], dt=.07)
+            self.assertGreater(palm(r.state)[2], high - .01)
+
+    def test_it_is_never_pushed_up_and_not_kept_above_the_most(self):
+        r = self.rig()
+        high = self.grasped(r, up=.05)
+        r.run([self.hand(5, up=.05, side=.05)] * 60, dt=.07)
+        self.assertAlmostEqual(palm(r.state)[2], high, delta=.008)
+        r = self.rig()
+        self.grasped(r, up=.25)
+        r.run([self.hand(5, up=.25 - .01 * min(i, 25)) for i in range(60)], dt=.07)
+        self.assertAlmostEqual(palm(r.state)[2], CARRY_UP, delta=.01)
+
+    def test_with_the_hand_open_it_comes_down_again(self):
+        r = self.rig()
+        self.grasped(r)
+        r.run([self.hand(5, up=0)] * 10, dt=.07)
+        r.run([self.hand(170, up=-.03)] * 60, dt=.07)
+        self.assertLess(palm(r.state)[2], .125)
+
+    def test_a_fist_on_the_table_or_closed_high_up_keeps_nothing(self):
+        r = self.rig()
+        r.run([self.hand(170, up=-.03)] * 20 + [self.hand(5, up=-.03 + .01 * (i % 2)) for i in range(40)], dt=.07)
+        self.assertIsNone(r.c.follow.carry.height)
+        r = self.rig()
+        r.run([self.hand(170, up=.012 * min(i, 10)) for i in range(20)] + [self.hand(5, up=.12)] * 12
+              + [self.hand(5, up=.12 + .006 * min(i, 10)) for i in range(20)], dt=.07)
+        self.assertIsNone(r.c.follow.carry.height)
+        r.run([self.hand(5, up=-.03)] * 40, dt=.07)
+        self.assertLess(palm(r.state)[2], .125)
+
+    def test_one_wrong_reading_does_not_raise_it(self):
+        r = self.rig()
+        high = self.grasped(r, up=.05)
+        r.run([self.hand(5, up=.25)] + [self.hand(5, up=.05)] * 30, dt=.07)
+        self.assertLess(palm(r.state)[2], high + .02)
+
+    @staticmethod
+    def unseen(**place):
+        return moved_to(**place)                                # the wrist is seen, the fingers are not
+
+    # Four sequences found by the review of 2026-12-25 (GPT).
+    def test_one_reading_of_an_open_hand_does_not_drop_it(self):
+        r = self.rig()
+        high = self.grasped(r)
+        r.run([self.hand(5, up=.02)] * 10 + [self.hand(170, up=.02)] + [self.unseen(up=.02)] * 60, dt=.07)
+        self.assertGreater(palm(r.state)[2], high - .01)
+        r.c.follow.lost()                                       # also over a loss
+        r.run([self.hand(170, up=.02)] + [self.unseen(up=.02)] * 60, dt=.07)
+        self.assertGreater(palm(r.state)[2], high - .01)
+        r.run([self.hand(170, up=-.03)] * 60, dt=.07)           # really open: down
+        self.assertLess(palm(r.state)[2], .125)
+
+    def test_a_v_sign_or_a_fist_from_before_a_loss_is_no_grip(self):
+        r = self.rig()
+        v = dict(moved_to(up=-.03), targets=dict(fingers=dict(valid=True, targets_0_180=[170, 180, 180, 0, 0])))
+        r.run([self.hand(170, up=-.03)] * 20 + [v] * 10 + [self.unseen(up=.12)] * 30, dt=.07)
+        self.assertIsNone(r.c.follow.carry.height)
+        r.run([self.unseen(up=-.03)] * 60, dt=.07)
+        self.assertLess(palm(r.state)[2], .125)
+        r.run([self.hand(5, up=-.03)] * 10, dt=.07)
+        r.c.follow.lost()
+        r.run([self.unseen(up=.05)] * 30, dt=.07)
+        self.assertIsNone(r.c.follow.carry.height)
+
+    def test_coming_up_from_below_the_table_limit_does_not_pull_the_sponge_along(self):
+        r = self.rig()
+        r.run([self.hand(170, side=.18 * min(i, 20) / 20, up=-.17 * min(i, 20) / 20) for i in range(40)], dt=.07)
+        r.run([self.hand(5, side=.18, up=-.17)] * 35, dt=.07)
+        low = palm(r.state)
+        for i in range(60):
+            r.run([self.hand(5, side=.18, up=-.17 + .0015 * i)], dt=.07)
+            now = palm(r.state)
+            if now[2] < low[2] + .015:
+                self.assertGreater(math.hypot(*now[:2]), math.hypot(*low[:2]) - .006, i)
+
+    def test_a_fist_that_closed_high_up_never_counts(self):
+        r = self.rig()
+        r.run([self.hand(170, up=.012 * min(i, 10)) for i in range(20)] + [self.hand(5, up=.12)] * 12, dt=.07)
+        r.run([self.hand(5, up=.12 - .01 * min(i, 15)) for i in range(25)]
+              + [self.hand(5, up=-.03 + .01 * min(i, 13)) for i in range(25)], dt=.07)
+        self.assertIsNone(r.c.follow.carry.height)
+        r = self.rig()                                          # the practice holds the palm up meanwhile
+        r.c.follow.least_up = .19
+        r.run([self.hand(170, up=-.03)] * 20 + [self.hand(5, up=-.03)] * 12 + [self.hand(5, up=.12)] * 20, dt=.07)
+        self.assertIsNone(r.c.follow.carry.height)
+
+    # Six more of the second review.
+    def test_it_does_not_rise_by_itself_to_a_height_it_never_had(self):
+        r = self.rig()
+        self.grasped(r, up=.05)
+        r.run([self.hand(5, up=.05)] * 10, dt=.07)
+        high, moves = palm(r.state)[2], r.bus.send_pose.side_effect
+        r.bus.send_pose.side_effect = None                      # the motors do not get there
+        r.run([self.hand(5, up=.25)] * 2 + [self.hand(5, up=.05)] * 5, dt=.07)
+        r.bus.send_pose.side_effect = moves
+        r.run([self.hand(5, up=.05)] * 40, dt=.07)
+        self.assertLess(palm(r.state)[2], high + HANGS_M + .003)
+
+    def test_an_open_hand_seen_on_and_off_lets_it_down(self):
+        r = self.rig()
+        self.grasped(r)
+        r.run([self.hand(170, up=-.03) if i % 5 else self.unseen(up=-.03) for i in range(100)], dt=.066)
+        self.assertLess(palm(r.state)[2], .125)
+
+    def test_a_weak_v_sign_is_no_grip(self):
+        self.assertEqual([grip(v) for v in ([180, 130, 130, 0, 0], [170, 180, 180, 0, 0], [0] * 5, [180] * 5, [90] * 5,
+                                            [180, 0, 60, 10, 150], [0, 170, 170, 40, 170], None, [1, 2], [None] * 5)],
+                         [None, None, True, False, None, True, False, None, None, None])
+        r = self.rig()
+        v = lambda up: dict(moved_to(up=up), targets=dict(fingers=dict(valid=True, targets_0_180=[180, 130, 130, 0, 0])))
+        r.run([self.hand(170, up=-.03)] * 20 + [v(-.03)] * 14 + [v(.12)] * 32, dt=.066)
+        self.assertEqual((r.c.follow.carry.height, r.c.follow.carry.most_out), (None, REACH))
+        r.run([v(-.03)] * 60, dt=.066)
+        self.assertLess(palm(r.state)[2], .125)
+
+    def test_a_short_loss_before_the_lift_needs_the_fist_again(self):
+        r = self.rig()
+        r.run([self.hand(170, up=-.03)] * 20 + [self.hand(5, up=-.03)] * 12 + [{"human_arm": {}}] * 9
+              + [self.unseen(up=.12)] * 32, dt=.066)
+        self.assertIsNone(r.c.follow.carry.height)
+        r = self.rig()                                          # lifted before: it is kept
+        high = self.grasped(r)
+        r.run([{"human_arm": {}}] * 9 + [self.unseen(up=.02)] * 40, dt=.066)
+        self.assertGreater(palm(r.state)[2], high - .01)
+
+    def test_it_comes_in_only_while_the_arm_is_off_the_table(self):
+        c = Carry()
+        for _ in range(12):
+            c(True, .12, .12, .12, .07)
+        for real in (.12, .12, .141, .12, .12, .12):            # one reading
+            c(True, .16, real, .16, .07)
+        self.assertEqual((c.height, c.most_out), (None, REACH))
+        for _ in range(5):
+            c(True, .17, .15, .17, .07)
+        self.assertIsNotNone(c.height)
+        c(True, .17, .15, .17, .07)
+        out = c.most_out
+        self.assertLess(out, REACH)
+        for _ in range(5):
+            c(True, .17, .125, .17, .07)                        # sunk back
+        self.assertEqual(c.most_out, out)
+
+    def test_a_new_start_forgets_it(self):
+        r = self.rig()
+        self.grasped(r)
+        self.assertIsNotNone(r.c.follow.carry.height)
+        r.c.follow.reset()
+        self.assertIsNone(r.c.follow.carry.height)
+
+    def test_at_the_edge_of_the_reach_it_still_rises(self):
+        # With motors that hang by the load as on 2026-12-24 22:54: shoulder 14 to 31 counts, elbow 23.
+        for shoulder, elbow in ((14, 23), (31, 23), (31, 10), (0, 0)):
+            r = self.rig()
+            r.bus.send_pose.side_effect = lambda p: r.state.update(
+                {m: v - (shoulder if m == 2 else -elbow if m == 3 else 0) for m, v in p.items()})
+            r.run([self.hand(170, away=.009 * min(i, 10), up=-.003 * min(i, 10)) for i in range(25)], dt=.07)
+            r.run([self.hand(5, away=.09, up=-.03)] * 12, dt=.07)
+            low = palm(r.state)
+            self.assertGreater(math.hypot(*low[:2]), .345)
+            r.run([self.hand(5, away=.09, up=-.03 + .013 * min(i, 10)) for i in range(22)], dt=.07)
+            high = palm(r.state)
+            self.assertGreater(high[2] - low[2], .07, (shoulder, elbow))
+            self.assertLess(math.hypot(*high[:2]), CARRY_OUT + .012)
+
+    def test_it_does_not_go_out_again_when_the_hand_opens(self):
+        r = self.rig()
+        r.run([self.hand(170, away=.009 * min(i, 10), up=-.003 * min(i, 10)) for i in range(25)], dt=.07)
+        r.run([self.hand(5, away=.09, up=-.03)] * 12, dt=.07)
+        r.run([self.hand(5, away=.09, up=-.03 + .015 * min(i, 10)) for i in range(40)], dt=.07)
+        before = math.hypot(*palm(r.state)[:2])
+        r.run([self.hand(170, away=.09, up=.12)] * 40, dt=.07)
+        self.assertAlmostEqual(math.hypot(*palm(r.state)[:2]), before, delta=.01)
 
 
 class FlickerTests(FollowRig):

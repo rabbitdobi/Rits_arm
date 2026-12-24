@@ -619,6 +619,13 @@ class AngleFilter:
         return verdict
 
 
+def finger_grip(frame):
+    """True: a fist, False: open, None: neither or not seen."""
+    from hand_follow import grip
+    fingers = (frame.get("targets") or {}).get("fingers") or {}
+    return grip(fingers.get("targets_0_180")) if fingers.get("valid") else None
+
+
 def openness(frame):
     """The operator's four fingers together, 0 closed to 180 open, or None if they are not seen."""
     fingers = (frame.get("targets") or {}).get("fingers") or {}
@@ -651,6 +658,7 @@ class MirrorControl:
         self.slow_start = False         # started from a pose the palm cannot follow from
         self.follow = None              # HandFollow: the palm copies the hand's path, not joint by joint
         self.fingers = None             # how open the operator's hand is, 0 to 180, for HandFollow
+        self.grip = None                # True: a fist, False: open, None: neither or not seen
         if follow_hand is not None:
             if model is None or self.joints != list(MOTORS) or robot_zero is not None or recover_elbow:
                 raise ValueError("Following the hand needs the arm model and all four joints, relative")
@@ -965,7 +973,7 @@ class MirrorControl:
                 self.filters[n].reset(value)
             self.resync = True
             if self.follow is not None:
-                self.follow.grasp.lost()
+                self.follow.lost()
         self.base = self.filters["base"].value
         self.base_steady_since, self.base_prev = None, None
         self.joining = {}
@@ -1418,7 +1426,8 @@ class MirrorControl:
             self.follow.still()
             return dict(self.goal)
         target = self.follow.target(self.start, self.zero, {n: f.value for n, f in self.filters.items()},
-                                    self.signs[1], min(STEP_DT_MAX, self.clock() - self.last_send), self.fingers)
+                                    self.signs[1], min(STEP_DT_MAX, self.clock() - self.last_send), self.fingers,
+                                    self.grip, self.goal, self.present)
         if target is None:
             return dict(self.goal)
         return {m: int(max(self._bounds(m)[0], min(self._bounds(m)[1], v))) for m, v in target.items()}
@@ -1561,6 +1570,7 @@ class MirrorControl:
         if self.follow is not None:
             raw = self.place(frame, captured) if fresh else None
             self.fingers = openness(frame) if fresh else None
+            self.grip = finger_grip(frame) if fresh else None
             self.source = {n: "depth" for n in FUSED + ("base",) if (raw or {}).get(n) is not None}
         else:
             raw, self.source = self.fusion(skeleton, usable, checked_depth=checked_depth, dt=dt)

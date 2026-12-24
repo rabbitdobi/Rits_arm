@@ -18,7 +18,7 @@ start. With a V sign beside the shoulder that is 50 deg to the side, and reachin
 import math
 
 import arm_mirror
-from arm_model import GOOD_START
+from arm_model import GOOD_START, REACH
 
 SHOULDER_S, HIDDEN_M = 2.0, 0.15  # HandPlace: memory of the shoulder's depth; this much nearer is a hand before it
 BEHIND_M = 0.10                   # a shoulder this far behind the wrist is seen itself
@@ -73,6 +73,22 @@ GIVE_BACK = 0.05                  # robot palm, m/s
 # With 10 cm made up for, the palm stayed far out for the whole way to the bowl, where the base hardly turns. Once the
 # fist is this much higher than it was, it has hold of the sponge: then this share of the hand's way is given back.
 LIFTED_M, CARRY_BACK = 0.03, 0.3
+# On the way to the bowl, past the own face, the hand sinks by 5-11 cm (all carries of 2026-12-24 22:29 to 22:58) and
+# the sponge scraped along the bowl's edge. So a fist that closed below CARRY_FROM and was lifted keeps the height it
+# has reached, up to CARRY_UP, until it is open (Carry). It is never pushed up by this. CARRY_RISE: one wrong reading
+# counts little.
+CARRY_FROM, CARRY_UP, CARRY_RISE = 0.16, 0.24, 0.20     # robot palm: m, m, m/s
+# At the edge of the reach (36 cm) every way up swings a few mm further out before it comes back, so none was allowed:
+# the palm stayed 9-13 cm too low for 2-3 s (2026-12-24 22:48 and 22:54), beside or beyond the bowl, until the
+# operator drew the hand back. So with the sponge lifted the palm itself comes in to CARRY_OUT, this fast.
+CARRY_OUT, CARRY_IN = 0.335, 0.10                       # robot palm: m from the base axis, m/s
+# Readings are wrong now and then. Two reviews (GPT, 2026-12-25) made the palm fall by 11 cm with one reading of an open
+# hand, stay up with an open hand seen on and off, and count a V sign or a fist from before a loss as a grip. So both need
+# SURE_S of readings that say the same, with gaps of LATE_S at most; one that says the opposite starts anew.
+SURE_S, SURE_READINGS = 0.2, 3                          # at least so many
+GRIP = 70                 # finger value of a curled finger; three of four make a fist, as in hand_link.py
+OFF_TABLE = 0.02          # the arm itself must have risen this much too, for SURE_S, and the palm comes in only while so
+HANGS_M = 0.02            # the loaded arm hangs this much below its goal: so much above its real place is kept
 
 
 def tilt(up):
@@ -216,6 +232,74 @@ class Grasp:
         return (*self.at, moved[2])
 
 
+def grip(digits):
+    """True: a fist, False: open, None: neither or not seen. From five finger values, thumb first; three of four decide."""
+    if not (isinstance(digits, (list, tuple)) and len(digits) == 5
+            and all(isinstance(v, (int, float)) and math.isfinite(v) for v in digits)):
+        return None
+    four = sorted(digits[1:])
+    return True if four[2] < GRIP else False if four[1] > OPENING else None
+
+
+class Carry:
+    """V2 (guide.VERSIONS): keeps the height of a sponge that was lifted, and the palm not too far out."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.height = None            # the palm stays this high
+        self.most_out = REACH         # how far out it may be
+        self.grip = None              # True: surely a fist, False: surely open, None: not known
+        self.low = None               # (sent, real) lowest palm height of this fist; None: it closed too high to count
+        self.clear = 0.0              # this long off the table
+        self._forget()
+
+    def _forget(self):
+        self.seen, self.time, self.readings, self.first, self.gap = None, 0.0, 0, None, 0.0
+
+    def lost(self):
+        """Not followed for a while. A height is kept; a fist not lifted yet must be seen anew."""
+        self._forget()
+        if self.height is None:
+            self.grip, self.low, self.clear = None, None, 0.0
+
+    def _look(self, now, at, dt):
+        if now is None:
+            self.gap += dt
+            if self.gap > LATE_S:
+                self._forget()
+            return
+        if now != self.seen:
+            self._forget()
+            self.seen, self.readings, self.first = now, 1, at
+        else:
+            self.time, self.readings = self.time + dt, self.readings + 1
+            self.first = min(self.first, at)
+        self.gap = 0.0
+        if now != self.grip and self.time >= SURE_S and self.readings >= SURE_READINGS:
+            self.grip, self.height, self.clear = now, None, 0.0
+            self.low = self.first if now and self.first[0] <= CARRY_FROM else None
+
+    def __call__(self, fist, sent, real, wanted, dt):
+        """fist: from grip(); sent, real: palm height of the arm's goal, and its own; wanted: what the hand asks for."""
+        self._look(fist, (sent, real), dt)
+        off = False
+        if self.low is not None:
+            if self.height is None:
+                self.low = min(self.low[0], sent), min(self.low[1], real)
+            off = real > self.low[1] + OFF_TABLE
+            self.clear = self.clear + dt if off else 0.0
+        most = min(CARRY_UP, wanted, real + HANGS_M)
+        if self.height is not None:
+            self.height = max(self.height, min(most, self.height + CARRY_RISE * dt))
+        elif self.low is not None and sent > self.low[0] + LIFTED_M and self.clear >= SURE_S:
+            self.height = min(most, sent)
+        if self.height is None:
+            self.most_out = min(REACH, self.most_out + GIVE_BACK * dt)
+        elif off:
+            self.most_out = max(CARRY_OUT, self.most_out - CARRY_IN * dt)
+
+
 class HandFollow:
     def __init__(self, model, scale=SCALE, tilting=True):
         self.model, self.scale, self.tilting = model, scale, tilting
@@ -223,6 +307,8 @@ class HandFollow:
         self.limited = []             # limits that kept the palm from following the hand
         self.grasp = Grasp()
         self.least_up = 0.0           # guide.py: the palm stays this high above the table
+        self.lifts = False            # V2 (guide.VERSIONS): with the sponge lifted keep its height and come in
+        self.carry = Carry()
         self.reset()
 
     def reset(self):
@@ -231,12 +317,18 @@ class HandFollow:
         self.last, self.slip = (0.0, 0.0, 0.0), [0.0, 0.0, 0.0]   # slip: away, sideways, up
         self.grasp.reset()
         self.least = self.least_up = 0.0
+        self.carry.reset()
         self.still()
 
     def still(self):
         """The arm was stopped or the hand not seen: its speed is not known."""
         self.calm = None
         self.path, self.time, self.net = [], 0.0, 0.0      # places of the last NET_S; the speed over them
+        self.carry.lost()
+
+    def lost(self):
+        self.grasp.lost()
+        self.carry.lost()
 
     def _watch(self, moved, dt):
         """Note the hand's place and its speed over NET_S."""
@@ -277,7 +369,7 @@ class HandFollow:
             self.level = pitch if self._ok(*MIDDLE, pitch) else self.model.pitch({1: 0, **GOOD_START})
         return self.level
 
-    def target(self, start, zero, now, sign=1, dt=0.05, fingers=None):
+    def target(self, start, zero, now, sign=1, dt=0.05, fingers=None, fist=None, goal=None, present=None):
         """Joint goals for the operator's angles `now`, given their angles `zero` at the pose `start`."""
         first = zero.get("base")
         turn = first if now["base"] is None else now["base"]
@@ -299,7 +391,10 @@ class HandFollow:
         # shoulder turned the base for a place 5 cm from its axis while the palm was at 24 cm: five
         # times too far sideways.
         want = [d + s for d, s in zip((out + moved[0], moved[1], up + moved[2]), self.slip)]
-        self.least = max(self.least_up, self.least - LEAST_DOWN * dt)
+        if self.lifts:
+            sent, real = (self.model.points(p or start)["palm"][1] for p in (goal, present or goal))
+            self.carry(fist, sent, real, want[2], dt)
+        self.least = max(self.least_up, self.carry.height or 0.0, self.least - LEAST_DOWN * dt)
         want[2] = max(want[2], self.least)
         pitch = self._pitch(start)
         pose, angle, ahead = self._place(want, pitch)
@@ -319,7 +414,12 @@ class HandFollow:
     def _place(self, want, pitch):
         """(IDs 2-4, the base's angle, distance in front of the axis) for a palm place."""
         ahead = max(want[0], 0.05)                # never behind the base axis
-        return self.reachable(math.hypot(ahead, want[1]), want[2], pitch), math.atan2(want[1], ahead), ahead
+        out = math.hypot(ahead, want[1])
+        held = self.carry.most_out < REACH and out > self.carry.most_out
+        pose = self.reachable(self.carry.most_out if held else out, want[2], pitch)
+        if held and not self.limited:
+            self.limited = ["reach"]              # beyond it the hand's way does not count
+        return pose, math.atan2(want[1], ahead), ahead
 
     def _at(self, out, up, pitch):
         pose = self.model.pose_for(out, up, pitch)

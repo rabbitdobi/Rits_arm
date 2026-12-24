@@ -35,6 +35,11 @@ NOTES = ("Your right hand moves the robot. It follows you.",
          "You can stop at any time. Just say stop.")
 NOTICE = "2026-12-24"
 NAME_LETTERS = 24
+# How the arm follows the hand; chosen in the window (key A), in the log with every round. docs/versions.md tells more.
+# A new way gets a new name here; what a name stands for is not changed after it was used with participants.
+VERSIONS = {"V1": ("V1  Normal", "as in the lab on 24 Dec, a399fb4"),
+            "V2": ("V2  Lift help", "V1 + keeps the sponge high")}
+AT_HOME = 60                    # motor counts, 5 deg: the loaded arm hangs 2-3 deg low
 SIGN_S = 0.8                    # the V sign must be held this long ...
 SIGN_GAP_S = 0.25               # ... with gaps no longer than this
 GO_S = 5.0                      # after the sign the arm must start within this time, or a new sign is needed
@@ -82,6 +87,7 @@ class Guide:
     def __init__(self, arm, hand):
         """arm: MirrorControl, hand: HandLink."""
         self.arm, self.hand = arm, hand
+        self.tracking = "V1"                     # of VERSIONS; stays for the next person
         arm.ask_go = True
         self.let_go = False                      # open the robot's hand once the arm is back
         self.last = self.view = None
@@ -168,6 +174,8 @@ class Guide:
         key = chr(key).lower() if 0 <= key < 256 else ""
         if key == "r":
             self.new_operator()
+        elif key == "a":
+            self._change_tracking(now)
         elif key == "e" and self.round is not None and self.round["end"] is None:
             self.round["end"] = now              # done before the time is up: how did it go?
             self.arm.pause("round ended")
@@ -195,6 +203,23 @@ class Guide:
                 self._record(dict(round=len(self.results), level=None, undone=self.results.pop()), now)
                 self.shown = None
 
+    def may_change(self):
+        """The way of following changes only while the arm waits at its start, never within a practice or round."""
+        home, at = self.arm.home, self.arm.present or self.arm.goal
+        return (self.arm.follow is not None and self.page is None and self.arm.state == "WAIT" and not self.arm.go
+                and self.round is None and not (self.started and self.practising)
+                and all(abs(at[m] - home[m]) <= AT_HOME for m in home))        # it also waits where it got stuck
+
+    def _change_tracking(self, now):
+        """V2: with the sponge lifted the palm keeps its height and comes in a little (hand_follow.Carry)."""
+        if not self.may_change():
+            return
+        self.tracking = "V2" if self.tracking == "V1" else "V1"
+        self.arm.follow.lifts = self.tracking == "V2"
+        if self.hand.log is not None:
+            self.hand.log(dict(kind="tracking", t=round(now, 3), tracking=self.tracking))
+        print(f"Arm following: {self.tracking} ({VERSIONS[self.tracking][1]})", flush=True)
+
     def _rounds(self, now):
         """Practice is over: the arm waits for the sponge and the first V sign."""
         self.arm.follow.least_up = 0.0
@@ -214,7 +239,7 @@ class Guide:
         self._back()
         entry = dict(round=len(self.results) + 1, level=level, seconds=round((r["end"] or now) - r["start"], 1),
                      timeout=r["timeout"], first_grip_s=r["grip"], lifted_s=r["lifted"], grips=r["grips"],
-                     best_hold=round(r["best"], 1), lost=r["lost"], stopped=r["stopped"])
+                     best_hold=round(r["best"], 1), lost=r["lost"], stopped=r["stopped"], tracking=self.tracking)
         if level is not None:
             self.results.append(level)
             self.shown = now + RESULT_S
@@ -512,6 +537,7 @@ class Guide:
             target=target, stats=dict(self.stats), fingers=None if digits is None else list(digits),
             message=self.note if self.practising and now - self.note_t < NOTE_S else None,
             page=self.page, name=self.typing, notes=NOTES,
+            tracking=None if self.arm.follow is None else VERSIONS[self.tracking], may_change=self.may_change(),
             feel=self.feel, moving=self.arm.state == "HOME", practising=self.practising, placed=self.placed, rounds=ROUNDS, results=list(self.results),
             left=None if self.round is None else max(0.0, ROUND_S - ((self.round["end"] or now) - self.round["start"])),
             time=ROUND_S, asking=self.asking is not None, timeout=self.round is not None and self.round["timeout"], age=now - (self.round["start"] if self.step == "go" else self.since))
