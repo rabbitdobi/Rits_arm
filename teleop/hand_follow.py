@@ -52,6 +52,19 @@ SLIP = 0.10                       # at most this fast (robot m/s): a short wrong
 # way by SLIP_UP at most and comes back while the hand moves up or down, by this share of the way.
 SLIP_UP, SLIP_BACK = 0.05, 0.3
 
+# The camera measures the wrist of an open hand too near. In the 28 fists of 2026-12-24 21:41 and 21:52 the hand
+# seemed 5 cm (up to 12) nearer to the shoulder within two frames, stayed so, and was back with the hand open; the
+# measured forearm got shorter too. The palm drew back from 35 to 28 cm while the fingers closed, and out again when
+# they opened, against the sponge. So the palm stays where it is while the hand closes or opens (Grasp), height
+# excepted. What the reading jumped by meanwhile is made up for until the hand is open again, then given back slowly.
+CLOSING, OPENING, SHUT = 100, 120, 50   # finger values: an open hand below the first closes, a fist above the second
+                                  # opens. At the start only below the third is a fist: a V sign is 90
+CHANGE_S, BUSY_S = 0.5, 1.0       # the palm stays this long; at most the second with fingers seen to and fro
+LATE_S = 0.3                      # fingers not seen this long: the jump may have come before they show it
+JUMP_M, JUMP_SIDE_M = 0.10, 0.03  # robot palm: at most this much is made up for (the jump is mostly in depth, towards
+                                  # the camera); more is a real movement
+GIVE_BACK = 0.05                  # robot palm, m/s
+
 
 def tilt(up):
     return TILT * max(0.0, min(1.0, (up - TILT_FROM) / (TILT_TO - TILT_FROM)))
@@ -136,17 +149,71 @@ def hand_at(azimuth, elevation, bend):
     return reach * math.cos(e) * math.cos(a), reach * math.cos(e) * math.sin(a), reach * math.sin(e)
 
 
+class Grasp:
+    """Takes the jump out of the hand's place when the hand closes or opens."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.shut = None              # True: a fist, False: open, None: not known yet
+        self.left = self.busy = 0.0   # the palm stays for this long; it did for this long
+        self.extra = (0.0, 0.0)       # added to the measured place: away, sideways
+        self.at = self.sure = (0.0, 0.0)      # the last place; the last one with the fingers seen as before
+        self.age = math.inf           # of `sure`
+        self.unsure = False
+
+    def lost(self):
+        """Not seen for a while: the hand may have opened or closed, and is somewhere else."""
+        self.left, self.age, self.unsure = 0.0, math.inf, True
+
+    def _look(self, fingers):
+        """Open or shut? Begins a change."""
+        if self.shut is None:
+            if fingers > OPENING or fingers < SHUT:
+                self.shut = fingers < SHUT
+        elif fingers > OPENING if self.shut else fingers < CLOSING:
+            self.shut = not self.shut
+            if not self.unsure:
+                self.left = max(0.0, min(CHANGE_S, BUSY_S - self.busy))
+                if self.age <= LATE_S:
+                    self.at = self.sure
+            elif not self.shut:
+                self.extra = (0.0, 0.0)       # opened meanwhile: nothing to make up for
+        self.unsure = False
+
+    def __call__(self, moved, fingers, dt):
+        """`moved` without the jump. `fingers`: 0 closed to 180 open, or None if not seen."""
+        self.busy = self.busy + dt if self.left > 0 else max(0.0, self.busy - dt)
+        self.left, self.age = max(0.0, self.left - dt), self.age + dt
+        if fingers is not None:
+            self._look(fingers)
+        if self.left > 0:
+            away, side = self.at[0] - moved[0], self.at[1] - moved[1]
+            self.extra = (max(0.0 if self.shut else -JUMP_M, min(JUMP_M, away)),      # a fist never seems further out
+                          max(-JUMP_SIDE_M, min(JUMP_SIDE_M, side)))
+        elif not self.shut or (fingers is not None and fingers >= CLOSING):
+            size = math.hypot(*self.extra)
+            part = max(0.0, 1 - GIVE_BACK * dt / max(size, 1e-9))
+            self.extra = self.extra[0] * part, self.extra[1] * part
+        self.at = moved[0] + self.extra[0], moved[1] + self.extra[1]
+        if self.shut is not None and fingers is not None and (fingers < CLOSING if self.shut else fingers > OPENING):
+            self.sure, self.age = self.at, 0.0
+        return (*self.at, moved[2])
+
+
 class HandFollow:
     def __init__(self, model, scale=SCALE, tilting=True):
         self.model, self.scale, self.tilting = model, scale, tilting
         self.level = None             # the hand's pitch near the table; a new operator (R) keeps it
         self.limited = []             # limits that kept the palm from following the hand
+        self.grasp = Grasp()
         self.reset()
 
     def reset(self):
         """A new start: the hand's place now is the start pose."""
         self.waiting = True           # the hand has not moved yet
         self.last, self.slip = (0.0, 0.0, 0.0), [0.0, 0.0, 0.0]   # slip: away, sideways, up
+        self.grasp.reset()
         self.still()
 
     def still(self):
@@ -191,13 +258,13 @@ class HandFollow:
             self.level = pitch if self._ok(*MIDDLE, pitch) else self.model.pitch({1: 0, **GOOD_START})
         return self.level
 
-    def target(self, start, zero, now, sign=1, dt=0.05):
+    def target(self, start, zero, now, sign=1, dt=0.05, fingers=None):
         """Joint goals for the operator's angles `now`, given their angles `zero` at the pose `start`."""
         first = zero.get("base")
         turn = first if now["base"] is None else now["base"]
         x0, y0, z0 = hand_at(first or 0.0, zero["shoulder"], zero["elbow"])
         x, y, z = hand_at(turn or 0.0, now["shoulder"], now["elbow"])
-        moved = tuple(self.scale * d for d in (x - x0, y - y0, z - z0))
+        moved = self.grasp(tuple(self.scale * d for d in (x - x0, y - y0, z - z0)), fingers, dt)
         self._watch(moved, dt)
         before = self.last[2]
         self.last = moved = self._steady(moved, dt)

@@ -13,7 +13,7 @@ import linux_teleop
 from arm_mirror import AngleFilter, MirrorControl
 from arm_model import BENCH, CLEAR, GOOD_START, REACH, TURN, ArmModel
 from hand_link import HandLink, MirrorWithHand
-from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, ROPE_M, SCALE, HandFollow, HandPlace, hand_at, tilt
+from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, ROPE_M, JUMP_M, JUMP_SIDE_M, SCALE, Grasp, HandFollow, HandPlace, hand_at, tilt
 from test_arm_mirror import IdentityElbow, Rig, hide_wrist, world
 
 START = {1: 1450, **GOOD_START}
@@ -365,6 +365,95 @@ class HeightKeepsItsPlaceTests(FollowRig):
         low = palm(r.state)[2]
         r.run([moved_to(up=.05)] * 40, dt=.05)
         self.assertGreater(palm(r.state)[2] - low, .05)
+
+
+class GraspTests(FollowRig):
+    """2026-12-24 21:41 and 21:52: with a fist the wrist was measured 5-12 cm nearer to the shoulder, until the hand
+    opened again, and the palm drew back while the fingers closed."""
+    @staticmethod
+    def hand(value, **place):
+        return dict(moved_to(**place), targets=dict(fingers=dict(valid=True, targets_0_180=[value] * 5)))
+
+    def flat(self, r):
+        return palm(r.state)[:2]
+
+    def test_the_palm_stays_while_the_hand_closes_and_opens(self):
+        r = self.rig()
+        r.run([self.hand(170, away=.004 * min(i, 10)) for i in range(40)], dt=.07)
+        before = self.flat(r)
+        for value, jump in ((5, -.08), (170, 0)) * 3:
+            for _ in range(20):
+                r.run([self.hand(value, away=.04 + jump)], dt=.07)
+                self.assertLess(math.dist(self.flat(r), before), .008, value)
+
+    def test_the_arm_still_follows_a_fist(self):
+        r = self.rig()
+        r.run([self.hand(170)] * 20, dt=.07)
+        r.run([self.hand(5, away=-.08)] * 12, dt=.07)
+        before = palm(r.state)
+        r.run([self.hand(5, away=-.08, side=.01 * min(i, 10), up=.01 * min(i, 8)) for i in range(40)], dt=.07)
+        got = [b - a for a, b in zip(before, palm(r.state))]
+        self.assertAlmostEqual(got[1], SCALE * .10, delta=.015)
+        self.assertAlmostEqual(got[2], SCALE * .08, delta=.015)
+
+    def test_the_height_follows_at_once(self):
+        r = self.rig()
+        r.run([self.hand(170)] * 20, dt=.07)
+        before = palm(r.state)[2]
+        r.run([self.hand(5, up=.02 * min(i, 5)) for i in range(7)], dt=.07)      # 0.5 s
+        self.assertGreater(palm(r.state)[2] - before, .05)
+
+    @staticmethod
+    def places(frames):
+        """Grasp alone: (fingers, away, side) at 15 per second."""
+        grasp, out = Grasp(), []
+        for fingers, away, side in frames:
+            if fingers == "lost":
+                grasp.lost()
+            else:
+                out.append(grasp((away, side, 0), fingers, .066))
+        return out
+
+    def test_what_was_made_up_for_is_given_back_with_the_hand_open(self):
+        got = self.places([(170, 0, 0)] + [(5, -.06, 0)] * 20 + [(170, .02, 0)] * 100)
+        self.assertAlmostEqual(got[20][0], 0)
+        self.assertAlmostEqual(got[22][0], 0)
+        self.assertAlmostEqual(got[-1][0], .02)
+
+    def test_moving_sideways_or_out_while_closing_is_followed(self):
+        # Found in review: 15 cm sideways while closing went the other way later.
+        path = [(170, 0, 0)] + [(5, .01 * i, .02 * i) for i in range(1, 7)]
+        for got, (_, away, side) in zip(self.places(path), path):
+            self.assertAlmostEqual(got[0], away)
+            self.assertAlmostEqual(got[1], max(0, side - JUMP_SIDE_M))
+
+    def test_a_large_movement_is_not_held_back(self):
+        self.assertAlmostEqual(self.places([(170, 0, 0), (5, -.30, 0)])[-1][0], -.30 + JUMP_M)
+
+    def test_fingers_seen_late(self):
+        got = self.places([(170, 0, 0)] * 3 + [(None, -.06, 0)] * 3 + [(5, -.06, 0)] * 5)
+        self.assertAlmostEqual(got[-1][0], 0)
+
+    def test_a_half_closed_hand_does_not_hold_the_palm(self):
+        got = self.places([(170, 0, 0)] + [(110 + 9 * (-1) ** i, .01 * i, 0) for i in range(60)])
+        self.assertAlmostEqual(got[-1][0], .59)
+        got = self.places([(170, 0, 0)] + [(110 + 15 * (-1) ** i, -.005 * i, .01 * i) for i in range(60)])
+        self.assertAlmostEqual(got[-1][1], .59, delta=JUMP_SIDE_M + .001)
+        got = self.places([(170, 0, 0), (99, -.06, 0)] + [(110, -.06, 0)] * 60)
+        self.assertAlmostEqual(got[-1][0], -.06)
+
+    def test_opened_during_a_loss(self):
+        # Found in review: S, open the hand, G: the palm went out by what had been made up for the fist.
+        got = self.places([(170, 0, 0)] + [(5, -.09, 0)] * 12 + [("lost", 0, 0), (None, 0, 0), (170, 0, 0)])
+        self.assertAlmostEqual(got[-1][0], 0)
+        got = self.places([(170, 0, 0)] + [(5, -.09, 0)] * 12 + [("lost", 0, 0), (5, -.09, 0)])
+        self.assertAlmostEqual(got[-1][0], 0)                                    # still a fist
+
+    def test_a_v_sign_at_the_start_is_no_fist(self):
+        self.assertAlmostEqual(self.places([(90, 0, 0), (170, .05, 0)])[-1][0], .05)
+
+    def test_without_fingers_nothing_changes(self):
+        self.assertEqual([p[0] for p in self.places([(None, x, 0) for x in (0, .1, .3)])], [0, .1, .3])
 
 
 class FlickerTests(FollowRig):
