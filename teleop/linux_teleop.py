@@ -255,8 +255,8 @@ def arguments():
                         help="Arm over the top: copy each joint, as before 2026-12-23 evening, instead of the hand's path")
     mirror.add_argument("--level-hand", action="store_true",
                         help="Never tilt the hand to come nearer to the base (as before 2026-12-24): for a full cup")
-    mirror.add_argument("--hand-scale", type=float, default=0.6,
-                        help="Arm over the top: robot centimetres per centimetre of your hand (default 0.6)")
+    mirror.add_argument("--hand-scale", type=float, default=0.8,
+                        help="Arm over the top: robot centimetres per centimetre of your hand (default 0.8)")
     mirror.add_argument("--recover-elbow", action="store_true",
                         help="Experimental short elbow overlap recovery, relative IDs 002 and 003 only")
     mirror.add_argument("--record-depth", action="store_true",

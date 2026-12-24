@@ -5,14 +5,15 @@ import random
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arm_side
 import linux_teleop
 from arm_mirror import AngleFilter, MirrorControl
 from arm_model import BENCH, CLEAR, GOOD_START, REACH, TURN, ArmModel
-from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, HandFollow, hand_at, tilt
+from hand_link import HandLink, MirrorWithHand
+from hand_follow import TILT_FREE, TILT_UP, WRIST_FOLD, SCALE, HandFollow, hand_at, tilt
 from test_arm_mirror import IdentityElbow, Rig, hide_wrist, world
 
 START = {1: 1450, **GOOD_START}
@@ -109,8 +110,9 @@ class GeometryTests(unittest.TestCase):
         zero, near = dict(base=0, shoulder=0, elbow=30), dict(base=0, shoulder=0, elbow=120)
         for _ in range(50):
             before = follow.target(START, zero, near)
-        after = follow.target(START, zero, dict(near, base=10))
-        side = .6 * hand_at(10, 0, 120)[1]
+        for _ in range(20):                                        # moved, then still
+            after = follow.target(START, zero, dict(near, base=10))
+        side = SCALE * hand_at(10, 0, 120)[1]
         self.assertAlmostEqual(palm(after)[1] - palm(before)[1], side, delta=.003)
 
     def test_a_start_it_cannot_keep_is_not_a_good_start(self):
@@ -124,8 +126,9 @@ class GeometryTests(unittest.TestCase):
         follow = HandFollow(model())
         zero = dict(base=0, shoulder=0, elbow=0)
         for i in range(21):
-            pose = follow.target(START, zero, dict(base=6 * i, shoulder=0, elbow=135 * i / 20))
-        bases = [pose[1]] + [follow.target(START, zero, dict(base=120, shoulder=0, elbow=135))[1] for _ in range(80)]
+            follow.target(START, zero, dict(base=6 * i, shoulder=0, elbow=135 * i / 20))
+        follow.still()                                             # without the lead of the movement before
+        bases = [follow.target(START, zero, dict(base=120, shoulder=0, elbow=135))[1] for _ in range(80)]
         self.assertLess(max(bases) - min(bases), 12)
 
     def test_an_unusual_start_pose_does_not_turn_the_hand(self):
@@ -138,6 +141,44 @@ class GeometryTests(unittest.TestCase):
         self.assertLess(abs(m.pitch(pose) - m.pitch(start)), .06)
 
 
+class LeadTests(unittest.TestCase):
+    ZERO = dict(base=0, shoulder=-20, elbow=60)
+
+    def go(self, follow, path):
+        return [follow.target(START, self.ZERO, dict(self.ZERO, shoulder=v), dt=.066) for v in path]
+
+    def test_the_goal_runs_ahead_of_a_moving_hand_and_ends_at_the_same_place(self):
+        up = [-20 + 2.5 * i for i in range(8)]
+        plain, leading = HandFollow(model()), HandFollow(model())
+        plain.holding = True                                       # with something in the hand: no lead
+        a, b = self.go(plain, up), self.go(leading, up)
+        self.assertGreater(palm(b[-1])[2] - palm(a[-1])[2], .01)
+        self.assertLess(palm(b[-1])[2] - palm(a[-1])[2], .051)
+        a, b = self.go(plain, [up[-1]] * 15), self.go(leading, [up[-1]] * 15)
+        self.assertEqual(a[-1], b[-1])
+
+    def test_noise_of_a_resting_hand_gets_no_lead(self):
+        rng = random.Random(2)
+        noise = [-20 + rng.uniform(-.2, .2) for _ in range(100)]
+        plain, leading = HandFollow(model()), HandFollow(model())
+        plain.holding = True
+        self.assertEqual(self.go(plain, noise), self.go(leading, noise))
+
+    def test_no_lead_from_before_a_pause(self):
+        follow = HandFollow(model())
+        self.go(follow, [-20 + 2.5 * i for i in range(8)])
+        follow.still()
+        self.go(follow, [30])
+        self.assertEqual(follow.speed, (0, 0, 0))
+
+    def test_moving_at_a_limit_leaves_no_offset(self):
+        # The slip is kept, so it must not take up the lead.
+        plain, leading = HandFollow(model()), HandFollow(model())
+        plain.holding = True
+        path = [-20 - 2 * i for i in range(20)] + [-60 + 3 * i for i in range(14)] + [-20] * 12
+        self.assertLess(math.dist(palm(self.go(plain, path)[-1]), palm(self.go(leading, path)[-1])), .003)
+
+
 class FollowRig(IdentityElbow):
     def rig(self, delay=0):
         r = Rig(joints=(1, 2, 3, 4))
@@ -145,7 +186,7 @@ class FollowRig(IdentityElbow):
         r.m = model()
         r.c = MirrorControl(r.bus, {m: (0, 4095) for m in START}, (1, 2, 3, 4), arm_side.signs("over"),
                             range_deg=120, speed_deg=150, goal=dict(START), clock=lambda: r.t, log=r.lines.append,
-                            model=r.m, follow_hand=.6, base_band_deg=2)
+                            model=r.m, follow_hand=SCALE, base_band_deg=2)
         r.run([world(**POSE)] * 25)
         self.assertEqual(r.c.state, "LIVE", r.c.view_issue)
         return r
@@ -159,16 +200,16 @@ class FollowTests(FollowRig):
 
     def test_each_direction_goes_the_same_way(self):
         start = palm(START)
-        for name, move, want in (("up", dict(up=.08), (0, 0, .048)), ("down", dict(up=-.08), (0, 0, -.048)),
-                                 ("away", dict(away=.05), (.03, 0, 0)), ("nearer", dict(away=-.05), (-.03, 0, 0)),
-                                 ("side", dict(side=.10), (0, .06, 0)), ("other side", dict(side=-.10), (0, -.06, 0))):
+        for name, move, want in (("up", dict(up=.08), (0, 0, .08)), ("down", dict(up=-.08), (0, 0, -.08)),
+                                 ("away", dict(away=.05), (.05, 0, 0)), ("nearer", dict(away=-.05), (-.05, 0, 0)),
+                                 ("side", dict(side=.10), (0, .10, 0)), ("other side", dict(side=-.10), (0, -.10, 0))):
             with self.subTest(name):
                 r = self.rig()
                 r.run([moved_to(**{k: v * i / 12 for k, v in move.items()}) for i in range(13)]
                       + [moved_to(**move)] * 40, dt=.05)
                 now = palm(r.state)
                 for got, begin, d in zip(now, start, want):
-                    self.assertAlmostEqual(got - begin, d, delta=.008)
+                    self.assertAlmostEqual(got - begin, SCALE * d, delta=.008)
                 self.assertAlmostEqual(model().pitch(r.state), model().pitch(START) + tilt(now[2]), delta=.02)
 
     def test_going_far_slides_along_the_limits(self):
@@ -194,7 +235,7 @@ class FollowTests(FollowRig):
         r.run([moved_to(up=.01 * min(i, 12)) for i in range(40)], dt=.05)
         high, seen = palm(r.state)[2], set()
         for i in range(241):
-            r.run([moved_to(up=.12, away=.09 * math.sin(i * math.pi / 20))], dt=.05)
+            r.run([moved_to(up=.12, away=.09 * max(-1, min(1, 1.6 * math.sin(i * math.pi / 20))))], dt=.05)
             seen |= set(r.c.edge)
         r.run([moved_to(up=.12)] * 20, dt=.05)
         self.assertIn("reach", seen)
@@ -237,7 +278,7 @@ class FollowTests(FollowRig):
     def test_needs_model_and_all_joints(self):
         for kw in (dict(joints=(1, 2, 3, 4), model=None), dict(joints=(2, 3), model=model())):
             with self.assertRaises(ValueError):
-                MirrorControl(Rig().bus, {m: (0, 4095) for m in START}, goal=dict(START), follow_hand=.6, **kw)
+                MirrorControl(Rig().bus, {m: (0, 4095) for m in START}, goal=dict(START), follow_hand=SCALE, **kw)
 
 
 class SlowShoulderTests(FollowRig):
@@ -274,6 +315,22 @@ class SlowShoulderTests(FollowRig):
             step(moved_to(up=-.14 + .025 * min(i, 12)))
             self.assertGreaterEqual(r.m.height(r.state), CLEAR - .006)
         self.assertGreater(palm(r.state)[2] - low, .10)
+
+    def test_a_flat_hand_pressed_down_can_still_make_a_fist(self):
+        # 2026-12-24: a flat hand went down to a palm height of 8.4 cm; a fist there ended in the table.
+        for speed in (.01, .04):
+            r = self.rig()
+            step = self.motors(r)
+            hand = HandLink(Mock(write=len, in_waiting=0), wrist=True, timed_slew=True, wrist_fixed=10,
+                            wrist_cal=dict(palm=0, back=180, neutral=90))
+            r.c = MirrorWithHand(r.c, hand)
+            for i in range(90):
+                value = 180 if i < 60 else 0
+                step(dict(moved_to(up=-min(.16, speed * i)), targets=dict(
+                    timestamp_ms=i * 66, wrist={}, fingers=dict(valid=True, targets_0_180=[value] * 5))))
+                self.assertGreater(r.m.shaped([0] * 5, 10).height(r.state), .010, (speed, i))
+                self.assertNotIn("raise", hand.status)
+            self.assertEqual(max(hand.fingers), 0)
 
     def test_wild_movements_stay_off_the_table(self):
         rng = random.Random(3)
@@ -347,7 +404,7 @@ class ReviewTests(FollowRig):
             r.state.update(start)
             r.c = MirrorControl(r.bus, {m: (0, 4095) for m in start}, (1, 2, 3, 4), arm_side.signs("over"),
                                 range_deg=120, speed_deg=150, goal=dict(start), clock=lambda: r.t, log=r.lines.append,
-                                model=model(), follow_hand=.6, base_band_deg=2)
+                                model=model(), follow_hand=SCALE, base_band_deg=2)
             r.run([world(**POSE)] * 25)
             self.assertEqual(r.c.goal, start)
             for _ in range(20):
@@ -421,7 +478,7 @@ class ArgumentTests(unittest.TestCase):
         base = ["x", "mirror", "--arm-port", "/dev/a"]
         with patch.object(sys, "argv", base):
             args = linux_teleop.arguments()
-        self.assertEqual((args.by_joint, args.hand_scale, args.level_hand), (False, .6, False))
+        self.assertEqual((args.by_joint, args.hand_scale, args.level_hand), (False, .8, False))
         with patch.object(sys, "argv", base + ["--hand-scale", "3"]), patch("sys.stderr"), self.assertRaises(SystemExit):
             linux_teleop.arguments()
 

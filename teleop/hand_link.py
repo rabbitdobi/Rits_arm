@@ -272,9 +272,16 @@ class HandLink:
             low, wanted = True, self.wrist_value
             self.wrist_value = before[1]                       # first try without turning ...
             if not self.fits(self.fingers, self.wrist_value):
-                self.fingers, self.wrist_value = before[0], wanted           # ... then without the fingers
+                fingers, self.fingers, self.wrist_value = self.fingers, before[0], wanted    # ... then without the fingers
                 if not self.fits(self.fingers, self.wrist_value):
                     self.wrist_value = before[1]
+                for i in (1, 2, 3, 4, 0):                          # ... then each finger that can
+                    value = fingers[i]
+                    if i == 0:      # alone the thumb would push the object away
+                        value = max(value, min(self.fingers[0], min(self.fingers[1:]) - THUMB_FREE))
+                    closer = [*self.fingers[:i], value, *self.fingers[i + 1:]]
+                    if self.fits(closer, self.wrist_value):
+                        self.fingers = closer
             values = list(self.fingers)
         if self.wrist:
             values.append(self.wrist_value)
@@ -315,6 +322,8 @@ class MirrorWithHand:
         self.model = getattr(arm, "model", None)
         if self.model is not None:
             hand.fits = self._fits
+            # Room for a fist from the first movement on, not only after the first packet to the hand.
+            self.model.set_hand(hand.fingers, None)
 
     def _fits(self, fingers, wrist):
         goal, now = self._arm.goal, self._arm.present or self._arm.goal
@@ -360,3 +369,5 @@ class MirrorWithHand:
         self.hand.update(frame, now, paused=self._arm.state != "LIVE" or tracking not in ("LIVE", "PARTIAL"))
         if self.model is not None and self.hand.sent:      # before that the wrist servo has no power
             self.model.set_hand(self.hand.fingers, self.hand.wrist_value if self.hand.wrist else None)
+        if getattr(self._arm, "follow", None) is not None:
+            self._arm.follow.holding = self.hand._holding()

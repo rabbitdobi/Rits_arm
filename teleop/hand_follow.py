@@ -20,7 +20,7 @@ import arm_mirror
 from arm_model import GOOD_START
 
 UPPER_M, FORE_M = 0.28, 0.25      # an average adult's arm; an error only changes the scale a little
-SCALE = 0.6                       # robot centimetres per operator centimetre
+SCALE = 0.8                       # robot centimetres per operator centimetre (0.6 until 2026-12-24)
 INSIDE = 0.003                    # stay this far inside the model's limits
 MIDDLE = (0.295, 0.16)            # palm out and up, allowed with a level hand in every shape
 TILT = math.radians(35)           # the hand points up by this much more ...
@@ -31,6 +31,13 @@ TILT_STEP = math.radians(5)       # search for the least tilt in these steps, th
 WRIST_FOLD = 3000                 # ID 004: hand folded up from the forearm by 93 deg, set by hand on 2026-12-23
 START_COUNTS = 40                 # 3.5 deg: a start further off is first reached slowly
 DEADBAND_M = 0.004                # robot palm
+# The motors follow their goals about 0.15 s late (2026-12-24 logs: 0.18 of the 0.26 s between hand and
+# palm). So the goal runs ahead of a moving hand by its speed times LEAD_S; a slow or still hand gets none,
+# or its noise would be made larger.
+LEAD_S = 0.15
+LEAD_MAX = 0.05                   # never further ahead than this (robot palm)
+LEAD_FROM, LEAD_FULL = 0.04, 0.12  # robot palm speeds, m/s: none below the first, all of it above the second
+LEAD_MIX = 0.5                    # weight of the newest speed
 SLIP = 0.10                       # at most this fast (robot m/s): a short wrong reading shifts little
 
 
@@ -76,12 +83,30 @@ class HandFollow:
         self.model, self.scale, self.tilting = model, scale, tilting
         self.level = None             # the hand's pitch near the table; a new operator (R) keeps it
         self.limited = []             # limits that kept the palm from following the hand
+        self.holding = False          # something is in the hand: no lead, a sponge was flung off by a fast lift
         self.reset()
 
     def reset(self):
         """A new start: the hand's place now is the start pose."""
         self.waiting = True           # the hand has not moved yet
         self.last, self.slip = (0.0, 0.0, 0.0), [0.0, 0.0, 0.0]   # slip: away, sideways, up
+        self.still()
+
+    def still(self):
+        """The arm was stopped or the hand not seen: its speed is not known."""
+        self.before, self.speed = None, (0.0, 0.0, 0.0)
+
+    def _lead(self, moved, dt):
+        """How far the goal runs ahead of the hand, to make up for the motors' delay."""
+        if self.before is not None:
+            self.speed = tuple(v + LEAD_MIX * ((m - b) / max(dt, 0.02) - v)
+                               for v, m, b in zip(self.speed, moved, self.before))
+        self.before = moved
+        size = math.hypot(*self.speed)
+        if self.holding or size <= LEAD_FROM:
+            return 0.0, 0.0, 0.0
+        ahead = min(LEAD_S * min(1.0, (size - LEAD_FROM) / (LEAD_FULL - LEAD_FROM)), LEAD_MAX / size)
+        return tuple(ahead * v for v in self.speed)
 
     def starts_well(self, start):
         """True if following from this pose begins with this pose, not with a move into the range or of the wrist."""
@@ -101,6 +126,7 @@ class HandFollow:
         turn = 0.0 if now["base"] is None or zero.get("base") is None else now["base"] - zero["base"]
         x, y, z = hand_at(turn, now["shoulder"], now["elbow"])
         moved = tuple(self.scale * d for d in (x - x0, y - y0, z - z0))
+        lead = self._lead(moved, dt)
         if math.dist(moved, self.last) < DEADBAND_M:
             moved = self.last                     # a still hand gives a still arm
         self.last = moved
@@ -113,9 +139,8 @@ class HandFollow:
         # shoulder turned the base for a place 5 cm from its axis while the palm was at 24 cm: five
         # times too far sideways.
         want = [d + s for d, s in zip((out + moved[0], moved[1], up + moved[2]), self.slip)]
-        ahead = max(want[0], 0.05)                # never behind the base axis
-        angle = math.atan2(want[1], ahead)
-        pose = self.reachable(math.hypot(ahead, want[1]), want[2], self._pitch(start))
+        pitch = self._pitch(start)
+        pose, angle, ahead = self._place(want, pitch)
         if pose is None:
             return None
         if self.limited:
@@ -126,7 +151,18 @@ class HandFollow:
                 gap[:2] = ahead - want[0], 0.0
             part = min(1.0, SLIP * dt / max(math.hypot(*gap), 1e-9))
             self.slip = [s + part * g for s, g in zip(self.slip, gap)]
+        if any(lead):                             # after the slip, which must not keep it
+            limited = self.limited
+            sooner, turned, _ = self._place([w + a for w, a in zip(want, lead)], pitch)
+            self.limited = limited
+            if sooner is not None:
+                pose, angle = sooner, turned
         return {1: start[1] + round(sign * angle * 2048 / math.pi), **pose}
+
+    def _place(self, want, pitch):
+        """(IDs 2-4, the base's angle, distance in front of the axis) for a palm place."""
+        ahead = max(want[0], 0.05)                # never behind the base axis
+        return self.reachable(math.hypot(ahead, want[1]), want[2], pitch), math.atan2(want[1], ahead), ahead
 
     def _at(self, out, up, pitch):
         pose = self.model.pose_for(out, up, pitch)

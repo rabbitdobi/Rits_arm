@@ -117,6 +117,9 @@ VOLT_REST_S = 1.0         # move again after this long above VOLT_SLOW
 VOLT_DEAD_S = 5.0         # not back by then: the supply cannot even hold the arm
 VOLT_HOLDS = 3            # this many holds within VOLT_WINDOW_S: stop until G
 VOLT_WINDOW_S = 30.0
+ON_THE_WAY = 0.015        # m above the model's 2 cm: from here down only gently (0.3 s more to grasping height), so
+                          # that a sagging arm on its way keeps the room for a fist
+FOLLOW_SHARE = 0.95       # following the hand: part of the way to the target sent per FRAME_S (0.7 cost 20 ms more)
 LIFT_LEAD = int(9 * 4096 / 360)  # following the hand, the shoulder may be sent this far above where it is
 RECOVER_REACH_M = 0.02    # from outside two limits at once the palm may go this much further out on its way back
 STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
@@ -753,6 +756,8 @@ class MirrorControl:
         except Exception:  # noqa: BLE001 - a failed read must not block the stop
             pass
         self.stall = {}  # lag before a stop is no evidence of contact after it
+        if self.follow is not None:
+            self.follow.still()
         source = self.present or self.goal
         # A motor already resting at its goal keeps that goal. Under gravity the shoulder sits a
         # few counts below its goal, so re-commanding the reading on every lost frame walked it
@@ -1111,7 +1116,7 @@ class MirrorControl:
         # elbow ahead of a slow shoulder the palm went 3 cm beyond that. Outside a limit already: only
         # ways that do not go further outside.
         now = self.model.margins(self.present)
-        least = {"table": min(0.002, now["table"] - 0.0005), "base": min(0.001, now["base"]),
+        least = {"table": min(ON_THE_WAY, now["table"] - 0.0005), "base": min(0.001, now["base"]),
                  "reach": min(0.001, now["reach"])}
 
         def rooms(pose):
@@ -1296,6 +1301,7 @@ class MirrorControl:
     def _target_by_hand(self, fresh):
         """All joints together, for the palm; none moves unless the hand's place is known."""
         if not {"shoulder", "elbow"} <= fresh or any(self.zero.get(n) is None for n in ("shoulder", "elbow")):
+            self.follow.still()
             return dict(self.goal)
         target = self.follow.target(self.start, self.zero, {n: f.value for n, f in self.filters.items()},
                                     self.signs[1], min(STEP_DT_MAX, self.clock() - self.last_send))
@@ -1628,7 +1634,7 @@ class MirrorControl:
                     most[m] = max(1, int(speed * power * dt))
                 share = 1.0
                 if self.follow is not None:     # all joints arrive together: the palm goes straight there
-                    share = min([per_frame(0.7, dt)] + [most[m] / abs(target[m] - self.goal[m]) for m in self.goal
+                    share = min([per_frame(FOLLOW_SHARE, dt)] + [most[m] / abs(target[m] - self.goal[m]) for m in self.goal
                                          if target[m] != self.goal[m]])
                 for m in self.goal:
                     limit = most[m]

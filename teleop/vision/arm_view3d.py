@@ -187,7 +187,7 @@ def _draw(img, live):
     cv2.line(canvas, tuple(map(int, top)), tuple(map(int, foot)), colour, 3, AA)
     cv2.circle(canvas, tuple(map(int, foot)), 4, colour, -1, AA)
     label(canvas, "blue line = goal", 24, 22, .42, BLUE)
-    _bar(img, 396, "Lowest point above table", low, model.clear, .30, room["table"], True)
+    _bar(img, 396, "Room under a closed hand", low, model.clear, .30, room["table"], True)
     _bar(img, 442, "Palm from the base", model.points(pose)["palm"][0], REACH, .45, room["reach"], False)
 
 

@@ -31,8 +31,13 @@ ARM_RADIUS, WRIST_RADIUS = 0.03, 0.04
 # then 2.4 cm up); touches with a slanted hand rule out more than 5.3 cm at 60%.
 PALM_THICK = ((0.5, 0.053), (0.6, 0.048), (0.7, 0.036))
 CLEAR = 0.02                         # everything stays this far above the table
-REACH = 0.33                         # palm from the base axis: about 3/4 of the load at 0.41, where the
-                                     # shoulder could not lift (2026-12-23 16:16)
+# The arm itself always keeps CLEAR for a whole fist, however open the hand is (see set_hand). So closing
+# fingers need less: this is for a loaded arm that hangs a little lower than its goal.
+FINGER_CLEAR = 0.015
+FIST = (0,) * 5
+REACH = 0.36                         # palm from the base axis. At 0.41-0.43 the shoulder could not lift (1.0 A,
+                                     # 2026-12-23 16:16); at 0.33-0.36 it lifts with 0.65-0.8 A (2026-12-24).
+                                     # 0.33 until then: the hand asked for 24 cm of way out and in and got 9
 BASE_RADIUS, BASE_TOP = 0.09, 0.17   # the arm's own base and shoulder motor, with room for the hand
 JOINTS = {2: (1000, 2200), 3: (1100, 2850), 4: (2000, 4050)}   # mechanical and cable sense, wide on purpose
 
@@ -56,17 +61,29 @@ class ArmModel:
     def set_hand(self, fingers=None, wrist=None):
         """What the hand was last told: five finger values and its wrist servo's value.
 
-        Without it: open and palm down, as it was when the table was touched."""
+        The limits always leave room for a whole fist. A flat hand may be 8 cm lower than a closing one
+        needs: until 2026-12-24 the arm went down to there, and the fingers then had to close into the
+        table. Without values: open and palm down, as it was when the table was touched."""
         self.fingers, self.wrist_turn = None if fingers is None else tuple(fingers), wrist
         self.palm_down = hand_shape.palm_down(wrist)
-        self.low_points = [] if fingers is None else hand_shape.low_points(self.fingers, wrist, self.hand)
+        self.low_points = [] if fingers is None else hand_shape.low_points(FIST, wrist, self.hand)
 
     def hand_fits(self, poses, fingers, wrist):
         """True if the hand may take this shape at all these arm poses: clear of the table, or at
-        least no lower than it is now."""
+        least no lower than it is now. A turn of the hand must leave room for a fist, as the arm does."""
+        if wrist == self.wrist_turn and self.fingers is not None:
+            new, now, clear = self.shaped(fingers, wrist), self.shaped(self.fingers, wrist), min(self.clear, FINGER_CLEAR)
+        else:
+            new, now, clear = copy.copy(self), self, self.clear
+            new.set_hand(fingers, wrist)
+        return all(new.height(p) >= min(clear, now.height(p)) - 0.001 for p in poses)
+
+    def shaped(self, fingers, wrist):
+        """This arm with the hand just as it is, without the room for a fist."""
         new = copy.copy(self)
         new.set_hand(fingers, wrist)
-        return all(new.height(p) >= min(self.clear, self.height(p)) - 0.001 for p in poses)
+        new.low_points = hand_shape.low_points(fingers, wrist, self.hand)
+        return new
 
     @classmethod
     def load(cls, path=None):
