@@ -778,7 +778,10 @@ def _draw_judge(out, g, ui, t):
 
     _ui_text(ui, out, "How did it go?", CARD_CX, CARD_Y + 108, 38, INK_PRIMARY,
              weight=900, align="center", width=CARD_W - 48)
-    if time_up:
+    if _get(g, "moving", False) is True:
+        _ui_text(ui, out, "Hands away, the robot is moving", CARD_CX, CARD_Y + 138, 22, PEACH_DARK,
+                 weight=700, align="center", width=CARD_W - 48)
+    elif time_up:
         _ui_text(ui, out, "Time is up", CARD_CX, CARD_Y + 138, 22, PEACH_DARK,
                  weight=700, align="center", width=CARD_W - 48)
 

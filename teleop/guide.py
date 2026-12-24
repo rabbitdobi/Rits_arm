@@ -9,9 +9,11 @@ After the last round, index and little finger up (rock) starts the party. It mov
 
 Practice leads through one grasp step by step. The rounds follow the experiment plan (2026-12-24): the sponge into
 the bowl within ROUND_S, no help on the way. The robot does not feel the sponge, so the person at the keyboard says
-how a round went: 2 in the bowl, 1 only lifted (5 cm for 3 s), 0 missed. Before each round that person puts the
-sponge back, takes the hands out and presses P: then the arm goes back to its start pose, and only then a V counts.
-The start pose is the same in every round, and the V sign says anew where the operator's hand is. Before the first round it lies there already.
+how a round went: 2 in the bowl, 1 only lifted (5 cm for 3 s), 0 missed.
+As soon as a round is over, the last one too, the arm goes back to its start pose by itself and then opens its hand: a
+sponge still held can be taken out. Only then that person reaches in, puts the sponge back, takes the hands out and
+presses P, and only then a V counts. The start pose is the same in every round, and the V sign says anew where the
+operator's hand is. Before the first round the sponge lies there already.
 E ends a round early. Nobody has to answer: after JUDGE_S the round counts as missed. C asks again, until the next
 round starts. Everything that can be chosen is a button in the window too, with its key on it (hand_link.click). T skips the practice, or takes the round back.
 Every round is a line of kind "trial" in the hand log, and is printed. vision/play_view.py draws the window.
@@ -73,6 +75,7 @@ class Guide:
         """arm: MirrorControl, hand: HandLink."""
         self.arm, self.hand = arm, hand
         arm.ask_go = True
+        self.let_go = False                      # open the robot's hand once the arm is back
         self.last = self.view = None
         self.person = 0
         self.new_operator()
@@ -149,7 +152,7 @@ class Guide:
             self.hand.log(dict(kind="participant", t=self.last, person=self.person, role=self.role, name=self.name,
                                agreed_to=NOTICE if self.role == "guest" else None))
         print(f"Person {self.person}: {self.name} ({self.role})", flush=True)
-        self.arm.go_home()                       # everybody begins at the start pose
+        self._back()                             # everybody begins at the start pose
 
     def key(self, key, now):
         """Keys of the person beside the operator."""
@@ -159,6 +162,7 @@ class Guide:
         elif key == "e" and self.round is not None and self.round["end"] is None:
             self.round["end"] = now              # done before the time is up: how did it go?
             self.arm.pause("round ended")
+            self._back()
         elif key in ("0", "1", "2") and self.round is not None:
             self._end_round(int(key), now)
         elif key in ("0", "1", "2") and self.results:
@@ -172,7 +176,7 @@ class Guide:
             self.shown = None
         elif key == "p" and not self.practising and self.round is None and len(self.results) < ROUNDS:
             self.placed, self.asking = True, None
-            self.arm.go_home()                   # now that nobody reaches in
+            self._back()                         # it is there already, unless something kept it from it
         elif key == "t":
             if self.practising:
                 self._rounds(now)
@@ -186,11 +190,18 @@ class Guide:
         """Practice is over: the arm waits for the sponge and the first V sign."""
         self.practising, self.placed, self.note = False, True, None      # the sponge lies there already
         self.arm.pause("before the first round")
-        self.arm.go_home()
+        self._back()
+
+    def _back(self):
+        """To the start pose, then open the hand (hand_link). Nothing if it is there or on its way."""
+        self.let_go = True
+        if self.arm.state != "HOME" and (self.arm.zero is not None or self.arm.goal != self.arm.home):
+            self.arm.go_home()
 
     def _end_round(self, level, now):
         r, self.round, self.placed = self.round, None, False
         self.arm.pause("between rounds")
+        self._back()
         entry = dict(round=len(self.results) + 1, level=level, seconds=round((r["end"] or now) - r["start"], 1),
                      timeout=r["timeout"], first_grip_s=r["grip"], lifted_s=r["lifted"], grips=r["grips"],
                      best_hold=round(r["best"], 1), lost=r["lost"], stopped=r["stopped"])
@@ -247,11 +258,16 @@ class Guide:
             self._go("stopped", now)
         elif self.arm.state == "HOME":
             self.sign_t = self.sign_seen = None
-            self._go("home", now)
+            if self.shown is not None and now < self.shown:
+                self.shown = now + RESULT_S      # first the warning that it moves, then the result
+            if self.round is not None:
+                self._go("judge", now)           # the question can be answered meanwhile; it warns too
+            else:
+                self._go("home", now)
         elif self.arm.state != "LIVE":
             progress = self._waiting(body, digits, back, other, now)
         else:
-            self.started = True
+            self.started, self.let_go = True, False
             self.sign_t = self.sign_seen = None
             progress = self._practice(digits, now, dt) if self.practising else self._play(now, dt)
         self._watch_round(now)
@@ -383,6 +399,7 @@ class Guide:
         if now - r["start"] >= ROUND_S:
             r["end"], r["timeout"] = now, True
             self.arm.pause("time is up")
+            self._back()
 
     def _practice(self, digits, now, dt):
         high = self._height()
@@ -446,6 +463,6 @@ class Guide:
             target=target, stats=dict(self.stats), fingers=None if digits is None else list(digits),
             message=self.note if self.practising and now - self.note_t < NOTE_S else None,
             page=self.page, name=self.typing, notes=NOTES,
-            practising=self.practising, placed=self.placed, rounds=ROUNDS, results=list(self.results),
+            moving=self.arm.state == "HOME", practising=self.practising, placed=self.placed, rounds=ROUNDS, results=list(self.results),
             left=None if self.round is None else max(0.0, ROUND_S - ((self.round["end"] or now) - self.round["start"])),
             time=ROUND_S, asking=self.asking is not None, timeout=self.round is not None and self.round["timeout"], age=now - (self.round["start"] if self.step == "go" else self.since))

@@ -199,6 +199,25 @@ class HandLink:
             self.fingers[i] = _slew(last, target, step)
         self.last_digits = now
 
+    def open_up(self, now):
+        """Open the fingers, whatever the camera sees: a sponge still held after a round can be taken out."""
+        if not self.sent or min(self.fingers) >= 180 or (self.last_send is not None and now - self.last_send < INTERVAL):
+            return
+        fingers = [_slew(v, 180, FINGER_STEP) for v in self.fingers]
+        if self.fits is not None and not self.fits(fingers, self.wrist_value):
+            return
+        self.fingers, self.gripping, self.last_digits = fingers, False, None
+        values = fingers + ([self.wrist_value] if self.wrist else [])
+        packet = (",".join(map(str, values)) + "\n").encode("ascii")
+        if self.port.write(packet) != len(packet):
+            raise OSError("Arduino serial write incomplete")
+        self.last_send = now
+        self.sent += 1
+        self.status = "HAND | opening"
+        if self.log is not None:
+            self.log(dict(kind="hand", t=round(now, 3), timestamp_ms=None, values=values, fingers_valid=False,
+                          wrist_valid=False, wrist_reason=None, wrist_hold="opening", gripping=False, table=None))
+
     def update(self, frame, now, paused=False):
         """Send one packet when targets are fresh. Returns the packet sent, or None."""
         self._read_echo()
@@ -377,6 +396,8 @@ class MirrorWithHand:
         if self.guide is not None:
             self.guide.key(key, now)
             self.guide.update(frame, now)
+            if self.guide.let_go and self._arm.state == "WAIT":     # back at the start pose, or as near as it got
+                self.hand.open_up(now)
 
     def typed(self, key):
         """vision/main.py: the key for this frame. A button pressed with the mouse is its key."""

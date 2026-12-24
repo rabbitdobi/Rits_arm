@@ -281,6 +281,7 @@ class GuideTests(GuideRig):
             self.assertIsNone(self.guide.view.message)
             self.show(OPEN, seconds=3)
             self.key(key)
+            self.show(OPEN, seconds=.5)
             self.assertEqual((self.guide.step, self.arm.state), ("result", "WAIT"), i)
         self.show(V, seconds=8)
         self.assertEqual((self.guide.step, self.arm.state), ("final", "WAIT"))            # no fourth one
@@ -306,14 +307,17 @@ class GuideTests(GuideRig):
             self.start()
             self.away()
             self.key("2")
-            there = dict(self.r.state)
-            self.show(V, seconds=8)
-            self.assertEqual((self.guide.step, self.r.state), ("reset", there), i)       # not while somebody reaches in
-            self.key("p")
-            self.assertEqual((self.arm.state, self.guide.step), ("HOME", "home"))
+            self.assertEqual((self.arm.state, self.guide.step), ("HOME", "home"))        # at once, with the warning
             self.show(V, seconds=1)                                                      # too early: means nothing
             self.assertEqual(self.arm.state, "HOME")
-            self.show(OPEN, seconds=6)
+            while self.arm.state == "HOME":
+                self.show(OPEN)
+            self.show(OPEN)
+            self.assertEqual((self.arm.state, self.r.state, self.guide.step), ("WAIT", dict(START), "result"))
+            self.show(V, seconds=8)
+            self.assertEqual((self.guide.step, self.r.state), ("reset", dict(START)), i) # the sponge is not back yet
+            self.key("p")
+            self.show(OPEN, seconds=1)
             self.assertEqual((self.arm.state, self.r.state, self.guide.step), ("WAIT", dict(START), "next"))
             self.show(V, frame=moved_to(side=.1), seconds=1.2)                           # the hand is elsewhere now
             self.show(OPEN, frame=moved_to(side=.1), seconds=1.5)
@@ -325,6 +329,55 @@ class GuideTests(GuideRig):
             self.show(OPEN, seconds=6)
             if i == 0:
                 self.guide.results.pop()
+
+    def test_after_every_round_it_goes_back_and_lets_go(self):
+        # 2026-12-24: after the third round the arm stayed where it was, with the sponge in its fist.
+        self.to_rounds()
+        for i, end in enumerate(("e", "time", "0")):
+            if i:
+                self.key("p")
+            self.start()
+            self.show(OPEN, frame=moved_to(side=-.2, up=.10), seconds=2)
+            self.show(FIST, frame=moved_to(side=-.2, up=.10), seconds=2)
+            hand = self.both.hand
+            self.assertEqual(max(hand.fingers), 0)
+            if end == "time":
+                self.show(FIST, frame=moved_to(side=-.2, up=.10), seconds=ROUND_S - 3.5)
+                while self.arm.state == "LIVE":
+                    self.show(FIST, frame=moved_to(side=-.2, up=.10))
+            else:
+                self.key(end)
+            self.assertEqual(self.arm.state, "HOME", end)
+            held = list(hand.fingers)                                # it holds on, on the way
+            self.assertLess(max(held), 40)
+            self.assertTrue(self.guide.view.moving)
+            while self.arm.state == "HOME":
+                self.assertEqual(hand.fingers, held, end)
+                self.show(FIST)
+            self.assertEqual((self.arm.state, self.r.state), ("WAIT", dict(START)), end)
+            self.show(FIST, seconds=1.5)                             # whatever the operator's hand does
+            self.assertEqual(min(hand.fingers), 180, end)
+            if end != "0":
+                self.key("0")
+            self.show(FIST, seconds=5)
+            self.assertEqual((self.r.state, min(hand.fingers)), (dict(START), 180), end)
+        self.assertEqual(self.guide.step, "final")
+
+    def test_stop_on_the_way_back_holds_the_sponge(self):
+        self.to_rounds()
+        self.start()
+        self.show(OPEN, frame=moved_to(side=-.2, up=.10), seconds=2)
+        self.show(FIST, frame=moved_to(side=-.2, up=.10), seconds=2)
+        self.key("e")
+        self.show(FIST, seconds=.3)
+        self.key("s")
+        at = dict(self.r.state)
+        self.show(OPEN, seconds=5)
+        self.assertEqual((self.arm.state, self.r.state), ("STOPPED", at))
+        self.assertLess(max(self.both.hand.fingers), 40)
+        self.key("g")
+        self.show(OPEN, seconds=8)
+        self.assertEqual((self.r.state, min(self.both.hand.fingers)), (dict(START), 180))
 
     def test_after_practice_it_goes_back_by_itself(self):
         self.start()
@@ -375,8 +428,9 @@ class GuideTests(GuideRig):
         for level in (2, 1, 0):
             self.start()
             self.mouse("e")
-            self.assertEqual((self.guide.step, self.arm.state), ("judge", "WAIT"))
+            self.assertEqual((self.guide.step, self.arm.state), ("judge", "HOME"))
             self.mouse(str(level))
+            self.show(OPEN, seconds=.5)
             self.assertEqual((self.guide.step, self.guide.results[-1]), ("result", level))
             self.show(OPEN, seconds=5)
             if len(self.guide.results) < 3:
@@ -478,7 +532,8 @@ class GuideTests(GuideRig):
         self.to_rounds()
         self.start()
         self.key("t")                                                               # redo: no result
-        self.assertEqual((self.guide.results, self.trials()[-1]["level"], self.arm.state), ([], None, "WAIT"))
+        self.assertEqual((self.guide.results, self.trials()[-1]["level"], self.arm.state), ([], None, "HOME"))
+        self.show(OPEN, seconds=1)
         self.key("p")
         self.start()
         self.key("p")                                                               # means nothing in a round
