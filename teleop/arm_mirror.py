@@ -72,6 +72,7 @@ OVERLAP_SEGMENT = 0.35    # 2D upper arm or forearm shorter than this x shoulder
 OVERLAP_WRIST = 0.25      # 2D wrist closer to the shoulder than this x shoulder width: overlapped
 RESYNC_SPEED_DEG = 30.0   # after a pause the arm catches up to the operator this slowly
 RESYNC_DONE_DEG = 4.0
+DISTANCE_KEEP_S = 1.0      # waiting: a missing distance is no reason to start over for this long
 RESUME_S = 0.25           # resuming: about this long of tracked frames...
 RESUME_FRAMES = 3
 RESUME_DEG = 20.0         # ...that agree within this (no glitch in progress)
@@ -164,11 +165,12 @@ def wrap(delta):
     return (delta + 180.0) % 360.0 - 180.0
 
 
-def world_angles(points, image_points=None):
+def world_angles(points, image_points=None, covered=False):
     """Angles (degrees, None where undefined) from pose world points, or None if no arm.
 
     World axes: x right, y down, z away from the camera. image_points, when given, are the
     tracker's per-joint image results; a joint the image tracker marks invisible is unusable.
+    covered: also with the wrist in front of the shoulder (see overlapped).
     """
     if not points:
         return None
@@ -206,18 +208,19 @@ def world_angles(points, image_points=None):
             up = _sub([0.0, -1.0, 0.0], [x * -unit[1] for x in unit])
             up = [x / _norm(up) for x in up]
             out["wrist"] = math.degrees(math.atan2(_dot(hand, up), _dot(hand, unit)))
-    for name in overlapped(image_points):
+    for name in overlapped(image_points, covered):
         out[name] = None
     return out
 
 
-def overlapped(image_points):
+def overlapped(image_points, covered=False):
     """Angles that cannot be trusted because the arm's joints overlap in the camera image.
 
     With the hand at the shoulder or the forearm pointing at the camera, shoulder, elbow
     and wrist pile up in the picture and the 3D skeleton guesses; on the bench (2026-12-12)
     that made the elbow jump 22 -> 102 deg in 0.3 s. Lengths are relative to the 2D
-    shoulder width, so the check does not depend on distance.
+    shoulder width, so the check does not depend on distance. covered=True allows the wrist
+    in front of the shoulder.
     """
     if not image_points:
         return set()
@@ -240,7 +243,7 @@ def overlapped(image_points):
         bad |= {"shoulder", "elbow", "wrist", "base"}
     if e is not None and w is not None and math.dist(e, w) / width < OVERLAP_SEGMENT:
         bad |= {"elbow", "wrist"}
-    if w is not None and math.dist(s, w) / width < OVERLAP_WRIST:
+    if not covered and w is not None and math.dist(s, w) / width < OVERLAP_WRIST:
         bad |= {"elbow", "wrist"}
     return bad
 
@@ -261,11 +264,18 @@ def arm_heading(s, e):
     return math.degrees(math.atan2(upper[0], -upper[2]))
 
 
+def shoulder_covered(image_points):
+    """True if the only overlap is the wrist in front of the shoulder, as when reaching at the camera."""
+    return bool(overlapped(image_points)) and not overlapped(image_points, covered=True)
+
+
 def operator_distance(frame):
     """Median D455-measured distance of the right shoulder/elbow (metres), or None."""
     arm = frame.get("human_arm") or {}
     points = (arm.get("stabilized") or arm).get("points") or {}
-    zs = [p.get("Z_m") for n in ("Right_Shoulder", "Right_Elbow")
+    # A covered shoulder has the depth of the hand in front of it.
+    names = ("Right_Elbow",) if shoulder_covered(arm.get("points")) else ("Right_Shoulder", "Right_Elbow")
+    zs = [p.get("Z_m") for n in names
           for p in [points.get(n) or {}] if p.get("valid") and isinstance(p.get("Z_m"), (int, float))]
     return sorted(zs)[len(zs) // 2] if zs else None
 
@@ -733,6 +743,7 @@ class MirrorControl:
         self.start_delay, self.not_before = start_delay, None
         # Beginner mode (guide.py): the arm starts, and goes on after a pause, only when told so.
         self.ask_go, self.go, self.go_until = False, False, -math.inf
+        self.near_t = -math.inf         # when the operator was last measured at a working distance
         self.last_raw = None                       # the newest angles, for the guide
         self.view_verdicts = {}
         self.view_issue = None
@@ -751,6 +762,7 @@ class MirrorControl:
 
     def pause(self, reason):
         """Hold the arm where it is until the next start (guide.py: between two rounds)."""
+        self.go = False                            # also if it is waiting already, after a loss
         if self.state == "LIVE":
             self._hold_here()
             self.steady = []
@@ -1499,7 +1511,12 @@ class MirrorControl:
         # To start, the D455 must see the operator at a working distance. While live, a
         # missing depth reading is fine (the skeleton carries on); only a measured
         # distance outside the range stops the motion.
-        self.operator = in_range if self.state != "LIVE" else (distance is None or in_range)
+        if distance is not None:
+            self.near_t = captured if in_range else -math.inf
+        # Dark clothes give no depth in every other frame: at 21:23 on 2026-12-24 that started the steady
+        # window over and over, and three V signs in a row led to nothing.
+        self.operator = (distance is None or in_range) if self.state == "LIVE" else (
+            in_range or (distance is None and fresh and captured - self.near_t <= DISTANCE_KEEP_S))
 
         # Long loss of every joint is decided before this frame can count as tracking.
         if self.state == "LIVE" and captured - self.last_good > HOLD_TO_WAIT:

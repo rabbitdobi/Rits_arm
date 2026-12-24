@@ -342,6 +342,28 @@ class SlowShoulderTests(FollowRig):
             self.assertLessEqual(r.m.points(r.state)["palm"][0], REACH + .012, i)
 
 
+class CoveredShoulderTests(FollowRig):
+    """2026-12-24 21:23: reaching at the camera puts the wrist in front of the shoulder; the arm froze there."""
+    @staticmethod
+    def covered(frame):
+        frame = json.loads(json.dumps(frame))
+        points = frame["human_arm"]["points"]
+        for name, xy in dict(Left_Shoulder=(.45, .5), Right_Shoulder=(.62, .5), Right_Elbow=(.52, .6),
+                             Right_Wrist=(.63, .48)).items():
+            points.setdefault(name, dict(visible=True)).update(image_x=xy[0], image_y=xy[1])
+        points["Right_Shoulder"]["Z_m"] = points["Right_Wrist"].get("Z_m")      # the hand is what it measures
+        return frame
+
+    def test_the_arm_keeps_following(self):
+        from arm_mirror import shoulder_covered
+        self.assertTrue(shoulder_covered(self.covered(world(**POSE))["human_arm"]["points"]))
+        r = self.rig()
+        before = palm(r.state)
+        r.run([self.covered(moved_to(up=.08))] * 60, dt=.05)
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertAlmostEqual(palm(r.state)[2] - before[2], SCALE * .08, delta=.01)
+
+
 class LoadedElbowTests(FollowRig):
     """2026-12-24 20:49: a raised hand let the elbow hang 4 deg low; it was taken for an obstacle until the end."""
     def test_it_is_forgotten_once_the_elbow_is_elsewhere(self):

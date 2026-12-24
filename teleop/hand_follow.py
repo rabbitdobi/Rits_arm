@@ -59,6 +59,12 @@ def _line(start, end):
 def measured(frame, skeleton, depth):
     """The controller's angles with "base" and "shoulder" taken from the line shoulder -> wrist."""
     arm = frame.get("human_arm") or {}
+    if skeleton is not None and arm_mirror.shoulder_covered(arm.get("points")):
+        # Reaching at the camera puts the wrist in front of the shoulder. Dropping these frames froze the arm
+        # six times in 50 s (2026-12-24 21:23), yet the skeleton is calmer here than elsewhere (0.9 against
+        # 2.2 cm from frame to frame, 342 frames of six runs) and does not jump on the way in or out. Only
+        # the depth is useless: the shoulder's is that of the hand.
+        skeleton, depth = arm_mirror.world_angles(arm.get("world_points"), arm["points"], covered=True), {}
     if skeleton is not None:
         skeleton = dict(skeleton, base=None, shoulder=None, wrist=None)
         if skeleton["elbow"] is not None:        # so shoulder, elbow and wrist are all usable

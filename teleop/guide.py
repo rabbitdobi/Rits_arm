@@ -1,8 +1,7 @@
 """A V sign starts the arm; one practice grasp, then three rounds that count (menu 2).
 
-The arm never starts by itself here. At the start, after S and G, between two rounds, and whenever it has lost the
-operator for a second, it waits for a V sign held for SIGN_S, so nobody reaching in to place the sponge is surprised
-by an arm that goes on. In seven runs of 2026-12-24 (12 minutes) no such sign was seen by accident.
+The practice and every round start with a V sign held for SIGN_S, so nobody reaching in to place the sponge is
+surprised. Once started, the arm goes on by itself when it sees the operator again, and after S and G. In seven runs of 2026-12-24 (12 minutes) no such sign was seen by accident.
 After the last round, index and little finger up (rock) starts the party. It moves nothing.
 
 Practice leads through one grasp step by step. The rounds follow the experiment plan (2026-12-24): the sponge into
@@ -185,6 +184,10 @@ class Guide:
         return ""
 
     def _waiting(self, body, digits, back, other, now):
+        if self.started and (self.practising or (self.round is not None and self.round["end"] is None)):
+            self.arm.give_go(now + GO_S)         # in the middle of it: no new sign, it goes on once it sees them
+            self._go("seat" if back else "lost", now)
+            return 0.0
         if self.arm.go:                          # the sign was given: the arm waits for a steady hand
             self._go("ready", now)
             return min(1.0, (now - self.since) / 1.0)
@@ -346,4 +349,4 @@ class Guide:
             message=self.note if self.practising and now - self.note_t < NOTE_S else None,
             practising=self.practising, placed=self.placed, rounds=ROUNDS, results=list(self.results),
             left=None if self.round is None else max(0.0, ROUND_S - ((self.round["end"] or now) - self.round["start"])),
-            time=ROUND_S, age=now - self.since)
+            time=ROUND_S, age=now - (self.round["start"] if self.step == "go" else self.since))

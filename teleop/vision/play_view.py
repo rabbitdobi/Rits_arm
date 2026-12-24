@@ -175,7 +175,7 @@ STEP_CONFIG = {
     ),
     "lost": (
         "I can't see you",
-        "Robot paused. Sit up and show a V",
+        "It goes on as soon as I see your arm",
         "eyes",
         "pause",
         AMBER_SOFT,
@@ -185,7 +185,7 @@ STEP_CONFIG = {
     ),
     "stopped": (
         "Robot stopped",
-        "Ask staff to press G, then show V",
+        "Ask staff to press G to go on",
         "stop",
         "robot",
         CORAL_SOFT,

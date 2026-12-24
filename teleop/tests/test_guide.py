@@ -1,5 +1,6 @@
 """Beginner mode: the arm moves only after a V sign, and the window leads through one grasp."""
 import sys
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -83,13 +84,55 @@ class GuideTests(FollowRig):
         self.start()
         self.assertEqual(self.guide.step, "lower")
 
-    def test_after_a_loss_it_waits_for_a_new_sign(self):
+    def test_after_a_loss_it_goes_on_by_itself(self):
+        self.start()
+        self.show(OPEN, frame={}, seconds=8)
+        self.assertEqual((self.arm.state, self.guide.step), ("WAIT", "lost"))
+        self.show(OPEN, seconds=.6)                                # seen again: no new sign
+        self.assertEqual(self.arm.state, "LIVE")
+
+    def test_a_round_ended_during_a_loss_does_not_go_on(self):
+        for key in "0t":
+            with self.subTest(key):
+                self.setUp()
+                self.to_rounds()
+                self.start()
+                self.show(OPEN, frame={}, seconds=2)
+                self.show(OPEN, frame={}, key=ord(key))
+                self.show(V, seconds=10)                           # somebody may reach in now
+                self.assertEqual((self.guide.step, self.arm.state), ("reset", "WAIT"))
+
+    def test_time_is_up_during_a_loss(self):
+        self.to_rounds()
+        self.start()
+        self.show(OPEN, frame={}, seconds=ROUND_S)
+        self.show(V, seconds=8)
+        self.assertEqual((self.guide.step, self.arm.state), ("judge", "WAIT"))
+
+    def test_the_next_person_needs_a_sign_again(self):
         self.start()
         self.show(OPEN, frame={}, seconds=2)
-        self.assertEqual((self.arm.state, self.guide.step), ("WAIT", "lost"))
-        self.show(OPEN, seconds=10)                                # seen again, but no sign
-        self.assertEqual((self.arm.state, self.guide.step), ("WAIT", "lost"))
-        self.start()
+        self.show(OPEN, frame={}, key=ord("r"))
+        self.show(OPEN, seconds=8)
+        self.assertEqual(self.arm.state, "WAIT")
+
+    def test_missing_distance_does_not_delay_the_start(self):
+        body = world(**POSE)
+        dark = json.loads(json.dumps(body))
+        for p in dark["human_arm"]["points"].values():
+            p["valid"] = False
+        for i in range(22):
+            self.show(V, frame=dark if i % 2 else body)
+        for i in range(18):
+            self.show(OPEN, frame=dark if i % 2 else body)
+        self.assertEqual(self.arm.state, "LIVE")
+
+    def test_never_measured_at_a_working_distance_does_not_start(self):
+        dark = json.loads(json.dumps(world(**POSE)))
+        for p in dark["human_arm"]["points"].values():
+            p["valid"] = False
+        self.show(V, frame=dark, seconds=6)
+        self.assertEqual(self.arm.state, "WAIT")
 
     def test_rock_does_nothing_before_the_end(self):
         self.start()
@@ -102,9 +145,8 @@ class GuideTests(FollowRig):
         self.assertEqual(self.show(V, seconds=4), "stopped")
         self.assertEqual(self.arm.state, "STOPPED")
         self.key("g")
-        self.show(OPEN, seconds=5)
-        self.assertEqual(self.arm.state, "WAIT")                    # after G still a sign
-        self.start()
+        self.show(OPEN, seconds=1)
+        self.assertEqual(self.arm.state, "LIVE")                    # G is enough
 
     def test_a_sign_is_not_kept_for_later(self):
         self.show(V, seconds=1)
