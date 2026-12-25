@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 import linux_teleop
-from guide import DONE_S, FEEL, FEEL_KEEP, FEEL_MOST_S, GOT_S, HOLD_S, JUDGE_S, NAME_LETTERS, NOTICE, MISSES, ROUND_S, VERSIONS, Guide, is_rock, is_v
+from guide import DONE_S, FEEL, FEEL_KEEP, FEEL_MOST_S, GOT_S, HOLD_S, JUDGE_S, NAME_LETTERS, NOTICE, MISSES, ROUND_S, TRY_HOLD_S, TRY_MOST_S, TRY_S, VERSIONS, Guide, is_rock, is_v
 from hand_link import HandLink, MirrorWithHand
 from test_arm_mirror import world
 import arm_side
@@ -384,22 +384,45 @@ class GuideTests(GuideRig):
             self.show(OPEN, frame=moved_to(up=-.004 * min(i, 20)))
         self.assertEqual(self.guide.step, "fist")
         self.assertEqual(self.show(FIST, frame=moved_to(up=-.08), seconds=1.2), "lift")
+        seen = []
         for i in range(12):
             self.show(FIST, frame=moved_to(up=-.08 + .02 * i))
-        self.show(FIST, frame=moved_to(up=.14), seconds=1.5)
-        self.assertTrue(0 < self.guide.view.progress < 1)
+            seen.append(self.guide.view.progress)
+        for _ in range(10):
+            self.show(FIST, frame=moved_to(up=.14))
+            seen.append(self.guide.view.progress)
+        self.assertTrue(any(0 < p < 1 for p in seen))
         self.assertEqual(self.show(FIST, frame=moved_to(up=.14), seconds=HOLD_S), "open")
         self.go(dict(up=.14), dict(up=.14, side=.16, away=-.05), digits=FIST)
         self.assertEqual(self.guide.step, "open")
         self.assertEqual(self.show(OPEN, frame=moved_to(up=.14, side=.16, away=-.05), seconds=1.5), "done")
         self.assertEqual(self.guide.stats["successes"], 1)
-        self.assertGreaterEqual(self.guide.stats["best_hold"], HOLD_S)
+        self.assertGreaterEqual(self.guide.stats["best_hold"], TRY_HOLD_S)
         self.assertEqual((self.show(OPEN, seconds=DONE_S + 2), self.arm.state), ("next", "WAIT"))       # once is enough
         self.show(OPEN, seconds=5)
         self.assertEqual(self.arm.state, "WAIT")
         self.assertIn("done", [e["step"] for e in self.log if e.get("kind") == "guide"])
         self.key("r")
         self.assertEqual(self.guide.stats["tries"], 0)
+
+    def test_the_practice_ends_without_any_success(self):
+        self.start()
+        self.guide.feel = len(FEEL)
+        self.show(OPEN, frame=moved_to(up=.08), seconds=TRY_S - 3)                          # never goes down
+        self.assertEqual(self.guide.step, "lower")
+        self.assertEqual(self.show(OPEN, frame=moved_to(up=.08), seconds=4), "done")
+        self.mouse("n")                                             # once more, with the whole time
+        self.show(OPEN, frame=moved_to(up=.08), seconds=TRY_S - 3)
+        self.assertEqual(self.guide.step, "lower")
+
+    def test_a_closed_hand_has_a_little_longer(self):
+        self.start()
+        self.guide.feel = len(FEEL)
+        for i in range(30):
+            self.show(OPEN, frame=moved_to(up=-.004 * min(i, 20)))
+        self.show(FIST, frame=moved_to(up=-.08), seconds=TRY_S)
+        self.assertEqual(self.guide.step, "lift")                   # closed, never lifted
+        self.assertEqual(self.show(FIST, frame=moved_to(up=-.08), seconds=TRY_MOST_S - TRY_S + 1), "done")
 
     def trials(self):
         return [e for e in self.log if e.get("kind") == "trial"]
@@ -745,7 +768,7 @@ class GuideTests(GuideRig):
         self.guide.feel = len(FEEL)
         self.show(OPEN, frame=moved_to(up=-.08), seconds=2)
         self.show(FIST, frame=moved_to(up=-.08), seconds=1.2)
-        self.show(FIST, frame=moved_to(up=.10), seconds=2)
+        self.show(FIST, frame=moved_to(up=.10), seconds=.3)
         self.show(OPEN, frame=moved_to(up=.10), seconds=1.2)
         self.assertEqual((self.guide.step, self.guide.stats["successes"]), ("lower", 0))
         self.assertEqual(self.guide.view.message, "Keep your fist closed")
@@ -829,8 +852,8 @@ class FreshStartTests(GuideRig):
 
 
 class FilmingTests(GuideRig):
-    """Nobody is on the video before they agreed to it."""
-    def test_the_video_waits_for_the_consent(self):
+    """Nobody is on the video before they agreed to it: it is black, and keeps running so that nothing piles up."""
+    def test_the_video_is_black_until_the_consent(self):
         import time
         import numpy as np
         from dashboard_thread import DashboardThread
@@ -852,10 +875,12 @@ class FilmingTests(GuideRig):
             frame()
             self.type("\r")
             frame()
-            self.assertEqual((self.guide.page, film.write.call_count), ("watch", 0))        # nor while the film is shown
+            self.assertEqual((self.guide.page, film.write.call_count), ("watch", 5))        # also while the film is shown
+            self.assertFalse(any(call.args[0].any() for call in film.write.call_args_list))
             self.type("\r")
             frame()
-            self.assertEqual(film.write.call_count, 1)
+            self.assertEqual(film.write.call_count, 6)
+            self.assertTrue(film.write.call_args.args[0].any())
         finally:
             thread.close()
 

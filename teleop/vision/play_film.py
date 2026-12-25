@@ -85,7 +85,7 @@ STEPS = {
     "feel_right": ("right", "Hand right", "The robot turns right, to the sponge", "open_hand", "sponge", (1, 0), SKY_SOFT),
     "lower": ("lower", "Hand down, over the sponge", "Look at the robot. Keep your hand open", "open_hand", "sponge", (0, 1), PEACH_SOFT),
     "fist": ("fist", "Make a fist", "The robot grabs the sponge", "fist", "sponge", (0, 0), PEACH_SOFT),
-    "lift": ("lift", "Lift it and hold", "Keep your fist closed for 3 seconds", "fist", "up", (0, -1), MINT_SOFT),
+    "lift": ("lift", "Lift it and hold", "Keep your fist closed", "fist", "up", (0, -1), MINT_SOFT),
     "open": ("open", "Left to the bowl, then open", "Stay high until you are over the bowl", "open_hand", "bowl", (-1, 0), SKY_SOFT),
     "done": ("done", "Practice is over!", "Missed the sponge? Try once more", "star", "sparkles", (0, -1), LEMON_SOFT),
 }

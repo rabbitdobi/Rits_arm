@@ -154,7 +154,7 @@ STEP_CONFIG = {
     ),
     "lift": (
         "Lift and hold",
-        "Keep it tight and hold for 3 seconds",
+        "Keep it tight",
         "fist",
         "up",
         MINT_SOFT,
@@ -755,7 +755,7 @@ def _draw_guide_panel(out, g, ui, step, progress, seconds, t, message):
         label = (
             "Hold V: {}%".format(int(round(progress * 100)))
             if step == "sign"
-            else "Holding: {:.1f}s / 3.0s".format(max(0.0, seconds))
+            else "Keep holding"
         )
         ui.text(
             out,

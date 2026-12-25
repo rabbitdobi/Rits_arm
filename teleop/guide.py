@@ -45,21 +45,24 @@ SIGN_S = 0.8                    # the V sign must be held this long ...
 SIGN_GAP_S = 0.25               # ... with gaps no longer than this
 GO_S = 5.0                      # after the sign the arm must start within this time, or a new sign is needed
 UP, DOWN, APART = 110, 90, 50   # finger values: index and middle above UP, ring and little below DOWN
-LOW, NOT_LOW = 0.135, 0.165     # robot palm: low enough to grasp; too high again
+LOW, NOT_LOW = 0.14, 0.18       # robot palm: low enough to grasp; too high again
 LIFTED, HOLD_S = 0.05, 3.0      # this much higher for this long
+# The practice asks for less than a round's "lifted", which stays as it is: it only shows how it works (25 Dec: too strict).
+TRY_LIFTED, TRY_HOLD_S = 0.03, 1.0
+TRY_S, TRY_MOST_S = 40.0, 60.0  # with the sponge: after this long it is over anyway; with a closed hand a little later
 DONE_S = 8.0                    # time to ask for another try (key N)
-BOWL_DEG, MISSES = 25.0, 2      # base turned this far to the bowl's side: over it; so many tries before it goes on anyway
+BOWL_DEG, MISSES = 15.0, 1      # base turned this far to the bowl's side: over it; so many tries before it goes on anyway
 FEEL = ("feel_up", "feel_left", "feel_out", "feel_right")
-FEEL_UP, FEEL_LEFT, FEEL_OUT, FEEL_RIGHT = 0.21, 20.0, 0.335, 20.0     # palm height, base deg, palm out, base deg
+FEEL_UP, FEEL_LEFT, FEEL_OUT, FEEL_RIGHT = 0.19, 12.0, 0.33, 12.0     # palm height, base deg, palm out, base deg
 # First time on the arm (2026-12-24 22:58): the hand went left 50 cm in front of the shoulder and the base did not get
 # to 30 deg in 12 s. On good ways to the bowl it is 12-22 cm in front. So it is told to stay close to the face.
-FEEL_WAY, FEEL_FAR = 0.04, 0.35 # out by at least this much, or being out there already would do; as good as the end
+FEEL_WAY, FEEL_FAR = 0.035, 0.345 # out by at least this much, or being out there already would do; as good as the end
 # The goal is kept this high, once it was: the loaded shoulder hangs 3-5 cm lower, so the palm stays above 18 cm.
 # Without the second (the palm itself) no way sideways.
 FEEL_KEEP, FEEL_CLEAR = 0.235, 0.17
 # There for FEEL_HOLD_S is done, and stays so: it is praised for GOT_S whatever the hand does. (Before, "Got it!" came
 # and went, and 14 s were lost.) Say more after FEEL_HINT_S; go on anyway after FEEL_MOST_S.
-FEEL_HOLD_S, GOT_S, FEEL_HINT_S, FEEL_MOST_S = 0.3, 0.6, 4.0, 12.0
+FEEL_HOLD_S, GOT_S, FEEL_HINT_S, FEEL_MOST_S = 0.15, 0.6, 3.0, 7.0
 ROUNDS = 3                      # from the experiment plan
 # 24 whole grasps of 2026-12-24 (open hand, grip, 5 cm up, open again): median 16 s, 90% within 35 s, longest 58 s.
 ROUND_S = 60.0
@@ -112,6 +115,7 @@ class Guide:
         self.feel, self.near = 0, None           # which step of FEEL; nearest place of the palm in it
         self.got = None                          # since when this step of FEEL is done
         self.misses = 0                          # times the hand opened beside the bowl
+        self.try_t = None                        # since when the practice with the sponge runs
         self.page_t = None                       # since when the page is there
         self.results = []                        # 2 in the bowl, 1 lifted, 0 missed
         self.asking = None                       # since when a result is asked for again (key C)
@@ -209,7 +213,7 @@ class Guide:
             self.placed, self.asking = True, None
             self._back()                         # it is there already, unless something kept it from it
         elif key == "n" and self.practising and self.step == "done":
-            self.misses = 0
+            self.misses, self.try_t = 0, None
             self._go("lower", now)
         elif key == "t":
             if self.practising:
@@ -503,10 +507,14 @@ class Guide:
         fist, let_go = self._grip(now)
         if self.step not in ("lower", "fist", "lift", "open", "done"):
             self._go("lower", now)
+        if self.step != "done":                  # nobody has to get it right to go on
+            self.try_t = now if self.try_t is None else self.try_t
+            if now - self.try_t >= (TRY_S if self.step in ("lower", "fist") else TRY_MOST_S):
+                self._go("done", now)
         if high is None:
             return 0.0
         if self.step == "lower":
-            if high <= LOW:
+            if high <= LOW + (0.01 if fist else 0.0):
                 self._go("fist", now)
             elif fist:
                 self._hint("Open your hand, then go lower", now)
@@ -522,16 +530,16 @@ class Guide:
             if let_go:
                 self._hint("Keep your fist closed", now)
                 self._go("lower", now)
-            elif high >= self.low + LIFTED:
+            elif high >= self.low + TRY_LIFTED:
                 self.held += dt
                 self.stats["best_hold"] = max(self.stats["best_hold"], round(self.held, 1))
-                if self.held >= HOLD_S:
+                if self.held >= TRY_HOLD_S:
                     self.stats["successes"] += 1
                     self._go("open", now)
             elif self.held:
                 self.held = 0.0
                 self._hint("Keep it up", now)
-            return min(1.0, self.held / HOLD_S)
+            return min(1.0, self.held / TRY_HOLD_S)
         elif self.step == "open":
             over = self.arm.signs[1] * (self.arm.present[1] - self.arm.home[1]) * 360 / 4096 >= BOWL_DEG
             if let_go and (over or self.misses >= MISSES):
