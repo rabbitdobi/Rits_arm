@@ -103,8 +103,8 @@ STEP_CONFIG = {
         0,
     ),
     "pose": (
-        "Bend your elbow",
-        "Hand open, at shoulder height",
+        "Hand up, please!",
+        "Open hand, in front of your shoulder",
         "open_hand",
         "muscle",
         SKY_SOFT,

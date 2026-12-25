@@ -768,6 +768,20 @@ class HandPlaceTests(FollowRig):
         self.assertAlmostEqual(place._depth(), nearer["human_arm"]["points"]["Right_Shoulder"]["Z_m"], delta=.01)
         self.assertIsNotNone(got["elbow"])
 
+    def test_someone_behind_taken_for_a_moment_leaves_no_depth(self):
+        # 2026-12-25 13:30: with the depth of someone 60 cm further back a bent elbow was "straight".
+        place, frame = HandPlace(), world(**POSE)
+        want = place(frame, 0.0)["elbow"]
+        other = json.loads(json.dumps(frame))
+        for p in other["human_arm"]["points"].values():
+            z = p["Z_m"] + .64
+            p.update(X_m=(p["X_m"] / p["Z_m"] - .9) * z, Y_m=p["Y_m"] / p["Z_m"] * z, Z_m=z)
+        for i in range(1, 30):
+            place(other, i * .07)
+        for i in range(30, 34):
+            got = place(frame, i * .07)
+        self.assertAlmostEqual(got["elbow"], want, delta=1)
+
     def test_a_hand_held_before_the_shoulder_for_long_is_no_new_shoulder(self):
         place, frame = HandPlace(), world(**POSE)
         for i in range(30):

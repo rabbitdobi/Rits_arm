@@ -71,7 +71,9 @@ RESULT_S = 4.0                  # how long a round's result is shown
 SETTLE_S = 0.3                  # a fist or an open hand counts after this long
 SHOW_S = 0.8                    # while waiting, the window changes to a step that has lasted this long
 NOTE_S = 2.5                    # a hint stays this long
-BEND, RAISED = (60, 135), (-0.12, 0.22)     # start pose: elbow bend in degrees, hand above the shoulder in m
+# Start pose: elbow bend in degrees, hand above the shoulder in m. Wide (25 Dec: too strict): only what would start the
+# arm wrongly is kept out, a hand in the lap, at the shoulder or stretched out (0 deg is also a wrong reading).
+BEND, RAISED = (25, 155), (-0.20, 0.35)
 
 
 def _sign_of(digits, up, down):
@@ -342,7 +344,7 @@ class Guide:
         if up > RAISED[1]:
             return "Lower your hand a little"
         if raw["elbow"] < BEND[0]:
-            return "Bend your elbow more"
+            return "Hand a little closer to you"
         if raw["elbow"] > BEND[1]:
             return "Reach out a little"
         return ""

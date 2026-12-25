@@ -21,6 +21,7 @@ import arm_mirror
 from arm_model import GOOD_START, REACH
 
 SHOULDER_S, HIDDEN_M = 2.0, 0.15  # HandPlace: memory of the shoulder's depth; this much nearer is a hand before it
+OTHER_RAY = 0.3                   # the shoulder seen this far beside its last place (metres at 1 m) ...
 BEHIND_M = 0.10                   # a shoulder this far behind the wrist is seen itself
 FARTHEST_M = 4.0                  # the D455 sometimes sends whole frames of 65.5 m (2026-12-24 21:23)
 NEAREST_M = 0.08                  # a wrist nearer to the shoulder has no direction
@@ -126,7 +127,11 @@ class HandPlace:
         p = points.get("Right_Shoulder") or {}
         place = _xyz(p)
         if place is not None:
-            self.ray = place[0] / place[2], place[1] / place[2]
+            last, self.ray = self.ray, (place[0] / place[2], place[1] / place[2])
+            # ... and at another depth is somebody else's. 2026-12-25 13:30: someone at 1.66 m behind the participant was
+            # taken for a moment. Their depth stayed, and a bent elbow was "straight" for 6 s: "Bend your elbow".
+            if last and self.depths and math.dist(last, self.ray) > OTHER_RAY and abs(self._depth() - place[2]) > HIDDEN_M:
+                self.depths, self.nearer_since = [], None
             near = bool(self.depths) and self._depth() - place[2] > HIDDEN_M
             behind = wrist is not None and place[2] - wrist[2] > BEHIND_M
             # Much nearer is the hand in front of it. Only if it is that for long, and still behind the wrist, the
