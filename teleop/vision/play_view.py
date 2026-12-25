@@ -995,8 +995,9 @@ def draw_play(out, g, ui):
 
     _draw_camera_panel(out, g, ui, step, progress, seconds, t, message)
     _draw_guide_panel(out, g, ui, step, progress, seconds, t, message)
-    _draw_robot_panel(out, g, ui, step)
-    _draw_tracking(out, g, ui)
+    if step not in FILMED:                      # the practice card reaches to the right edge, with the live arm in it
+        _draw_robot_panel(out, g, ui, step)
+        _draw_tracking(out, g, ui)
     _draw_bottom_bar(out, g, ui, fault)
 
     return None

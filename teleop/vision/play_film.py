@@ -1,9 +1,10 @@
-"""The practice and watch-first tutorial pages: emoji-led motion with 3D film support.
+"""The practice and watch-first tutorial pages: emoji-led motion with live robot arm.
 
 Designed in the same visual language as play_view.py, play_rounds.py, and play_feel.py.
-The films are JPEG sequences in assets/film.npz at 12 FPS.
+The films are JPEG sequences in assets/film.npz at 12 FPS (used by draw_watch).
 draw_watch: full-window overview film before practice.
-draw_practice: middle-card step guide (x 680..1263, y 20..499).
+draw_practice: wide practice card (x 680..1603, y 20..499) with hero emoji on the left
+and a large live robot arm view on the right.
 """
 import functools
 import math
@@ -20,10 +21,8 @@ from play_rounds import (
     BG_SUBTLE,
     BORDER_CARD,
     BORDER_MUTED,
-    CARD_CX,
     CARD_H,
     CARD_R,
-    CARD_W,
     CARD_X,
     CARD_Y,
     INK_MUTED,
@@ -48,7 +47,6 @@ from play_rounds import (
     _draw_confetti,
     _draw_pill,
     _fill_rounded_rect,
-    _is_valid_canvas,
     _is_valid_image,
     _pop_scale,
     _safe_float,
@@ -62,22 +60,22 @@ from play_rounds import (
 FILM = Path(__file__).with_name("assets") / "film.npz"
 FPS = 12
 
-X, Y, W, H = CARD_X, CARD_Y, CARD_W, CARD_H          # 680, 20, 584, 480
-CX = CARD_CX                                         # 972
+X, Y, W, H = CARD_X, CARD_Y, 924, CARD_H             # 680, 20, 924, 480 (x 680..1603, y 20..499)
 WIN_W, WIN_H = 1624, 608
 
 BG_WIN = (251, 248, 246)                             # soft cool-white canvas (matches play_view.py)
 
-PICTURE_W, PICTURE_H = 448, 224                      # exact 2:1, >= 420 px wide
-PICTURE = (CX - PICTURE_W // 2, Y + 182, PICTURE_W, PICTURE_H)
-PICTURE_IDLE = (CX - PICTURE_W // 2, Y + 214, PICTURE_W, PICTURE_H)
+LIVE = (1120, 40, 464, 424)                          # live robot arm on right side of practice card
+LEFT_X = X + 22                                      # 702
+LEFT_W = LIVE[0] - LEFT_X - 22                       # 396
+LEFT_CX = LEFT_X + LEFT_W // 2                       # 900
 
 WATCH = (44, 94, 928, 464)                           # exact 2:1 inside left card (28, 78, 960, 508)
 WATCH_BUTTONS = {
     "next": (1036, 490, 532, 74),
     "back": (1456, 20, 140, 48),
 }
-AGAIN = (CX - 180, Y + 414, 360, 52)                 # key N, strictly inside middle card
+AGAIN = (LEFT_CX - 170, Y + 402, 340, 56)            # key N, inside left task zone, clear of LIVE
 
 # step: (film, title, below, big_emoji, small_emoji, way, tint_bg)
 STEPS = {
@@ -195,6 +193,24 @@ def _blend(c0, c1, frac):
     )
 
 
+def _split_title(title):
+    if len(title) <= 20:
+        return (title,)
+    if ", " in title:
+        a, b = title.split(", ", 1)
+        return (a + ",", b)
+    words = title.split()
+    if len(words) < 2:
+        return (title,)
+    best_i, best_diff = 1, len(title)
+    for i in range(1, len(words)):
+        diff = abs(len(" ".join(words[:i])) - len(" ".join(words[i:])))
+        if diff < best_diff:
+            best_diff = diff
+            best_i = i
+    return (" ".join(words[:best_i]), " ".join(words[best_i:]))
+
+
 @functools.lru_cache(maxsize=8)
 def _corner_masks(r):
     """Precompute the 4 tiny (r x r) boolean outside-corner masks for fast rounded blitting."""
@@ -284,7 +300,8 @@ def _motion_cycle(t, period=2.35):
     return 0.5 + 0.5 * math.cos(math.pi * s), -0.8 * math.sin(math.pi * s)
 
 
-def _draw_animated_hero(out, ui, cx, cy, radius, big, small, way, tint, accent, border, t, done=False, age=1.0):
+def _draw_animated_hero(out, ui, cx, cy, radius, big, small, way, tint, accent, border, t,
+                        done=False, age=1.0, emoji_scale=1.66):
     """Draw the hero emoji medallion with choreographed motion, directional cues, and celebration."""
     pop = _pop_scale(max(0.0, age))
     bg = MINT_SOFT if done else tint
@@ -295,7 +312,7 @@ def _draw_animated_hero(out, ui, cx, cy, radius, big, small, way, tint, accent, 
     cv2.circle(out, (cx, cy), radius, bg, -1, cv2.LINE_AA)
     cv2.circle(out, (cx, cy), radius, ring_col, 2, cv2.LINE_AA)
 
-    base_sz = int(round(radius * 1.66))
+    base_sz = int(round(radius * emoji_scale))
     dx, dy, angle = 0.0, 0.0, 0.0
     size = float(base_sz)
 
@@ -310,7 +327,6 @@ def _draw_animated_hero(out, ui, cx, cy, radius, big, small, way, tint, accent, 
         # "Hand to the camera": pull back slightly, then grow boldly toward the viewer
         u, _ = _motion_cycle(t, period=2.2)
         u_pos = max(0.0, u)
-        # Expanding depth ring inside medallion
         ring_r = int(round(radius * (0.48 + 0.44 * u_pos)))
         cv2.circle(out, (cx, cy), ring_r, _blend(bg, cue_col, 0.45), 2, cv2.LINE_AA)
         if u_pos > 0.45:
@@ -329,7 +345,6 @@ def _draw_animated_hero(out, ui, cx, cy, radius, big, small, way, tint, accent, 
         u_pos = max(0.0, u)
         size = base_sz * (1.06 - 0.20 * u_pos)
         if u_pos > 0.78:
-            # Subtle firm-grip pulse + inward pinch ticks
             dx = 1.5 * math.sin(t * 24.0)
             for deg in (0, 90, 180, 270):
                 rad = math.radians(deg)
@@ -356,7 +371,6 @@ def _draw_animated_hero(out, ui, cx, cy, radius, big, small, way, tint, accent, 
         u, vel = _motion_cycle(t, period=2.35)
         span_x = radius * 0.28
         span_y = radius * 0.24
-        # Center the sweep nicely around the medallion center
         offset = u - 0.42
         dx = wx * span_x * offset
         dy = wy * span_y * offset
@@ -378,17 +392,17 @@ def _draw_animated_hero(out, ui, cx, cy, radius, big, small, way, tint, accent, 
     # Secondary badge emoji (placed cleanly inside safe margin, never hugging card edges)
     badge_emo = "star" if done else small
     if badge_emo:
-        badge_r = max(18, int(round(radius * 0.39)))
+        badge_r = max(18, int(round(radius * 0.36)))
         side = -1 if way == (-1, 0) else 1
         bx = cx + side * int(round(radius * 0.78))
-        by = cy + int(round(radius * 0.66))
+        by = cy + int(round(radius * 0.64))
         cv2.circle(out, (bx, by), badge_r, WHITE, -1, cv2.LINE_AA)
         cv2.circle(out, (bx, by), badge_r, MINT_BORDER if done else BORDER_CARD, 2, cv2.LINE_AA)
         ui.emoji(out, badge_emo, bx, by, int(round(badge_r * 1.42)))
 
 
 # ---------------------------------------------------------------------------
-# Page 1: Middle Practice Card (strictly x 680..1263, y 20..499)
+# Page 1: Wide Practice Card (strictly x 680..1603, y 20..499)
 # ---------------------------------------------------------------------------
 def _draw_practice_header(out, ui, step, done):
     if step in COUNTED:
@@ -397,19 +411,19 @@ def _draw_practice_header(out, ui, step, done):
         pill_bg = MINT_SOFT if done else SKY_SOFT
         pill_bdr = MINT_BORDER if done else SKY_BORDER
         pill_ink = MINT_DARK if done else SKY_DARK
-        pw, ph = 186, 32
-        px, py = X + 24, Y + 14
+        pw, ph = 166, 32
+        px, py = LEFT_X, Y + 16
         _draw_card(out, px, py, pw, ph, ph // 2, pill_bg, pill_bdr, 1)
-        ui.text(out, f"Practice {idx + 1} of {n}", px + pw // 2, py + 23, 19, pill_ink,
-                weight=800, align="center", width=pw - 18)
+        ui.text(out, f"Practice {idx + 1} of {n}", px + pw // 2, py + 23, 18, pill_ink,
+                weight=800, align="center", width=pw - 16)
 
-        # 8-step capsule-and-dot strip on the right (matching play_view.py / play_feel.py)
+        # 8-step capsule-and-dot strip aligned to right edge of left task zone
         dot_y = py + ph // 2
-        dot_gap = 22
-        cap_w = 26
+        dot_gap = 20
+        cap_w = 24
         extra = cap_w - 10
         total_w = (n - 1) * dot_gap + extra
-        cur_x = X + W - 28 - total_w
+        cur_x = LEFT_X + LEFT_W - 6 - total_w
         accent = MINT if done else _STEP_ACCENT.get(step, (SKY, SKY_BORDER))[0]
         for k in range(n):
             if k == idx:
@@ -422,17 +436,53 @@ def _draw_practice_header(out, ui, step, done):
                 cv2.circle(out, (cur_x, dot_y), 5, BORDER_MUTED, -1, cv2.LINE_AA)
                 cur_x += dot_gap
     else:
-        _draw_pill(out, ui, "All 8 steps done!", CX, Y + 30,
+        _draw_pill(out, ui, "All 8 steps done!", LEFT_CX, Y + 32,
                    MINT_SOFT, MINT_BORDER, MINT_DARK, size=19, min_w=210)
 
 
+def _draw_live_robot(out, g, ui, done):
+    lx, ly, lw, lh = LIVE
+    bdr = MINT if done else BORDER_CARD
+    bw = 3 if done else 1
+
+    rb = getattr(g, "robot_big", None) if g is not None else None
+    valid = (
+        isinstance(rb, np.ndarray)
+        and rb.ndim == 3
+        and rb.dtype == np.uint8
+        and rb.shape == (lh, lw, 3)
+    )
+    if valid:
+        out[ly : ly + lh, lx : lx + lw] = rb
+        _round_corners(out, LIVE, 18, BG_CARD, bdr, bw)
+        # Subtle "Live" badge in top-right corner
+        tw, th = 68, 26
+        tx, ty = lx + lw - tw - 12, ly + 12
+        _draw_card(out, tx, ty, tw, th, th // 2, WHITE, MINT_BORDER, 1)
+        cv2.circle(out, (tx + 15, ty + th // 2), 4, MINT, -1, cv2.LINE_AA)
+        ui.text(out, "Live", tx + 25, ty + 19, 15, MINT_DARK, weight=700, align="left", width=tw - 30)
+    else:
+        _draw_card(out, lx, ly, lw, lh, 18, BG_SUBTLE, bdr, bw)
+        ui.emoji(out, "robot", lx + lw // 2, ly + lh // 2, 92)
+
+    # Subtle tracking version name tucked below the live view
+    tracking = getattr(g, "tracking", None) if g is not None else None
+    if isinstance(tracking, (list, tuple)) and len(tracking) >= 1:
+        name = _clean_text(tracking[0])
+        if name:
+            ui.text(out, name, lx + lw - 4, ly + lh + 23, 15, INK_MUTED,
+                    weight=600, align="right", width=lw - 16)
+
+
 def draw_practice(out, g, ui, step, progress, seconds, message):
-    """Draw the middle tutorial card strictly inside x 680..1263, y 20..499."""
-    if not _is_valid_canvas(out) or ui is None:
+    """Draw the wide practice card strictly inside x 680..1603, y 20..499."""
+    if not _is_valid_image(out) or ui is None:
+        return
+    if out.shape[0] < Y + H or out.shape[1] < X + W:
         return
 
     step_key = step if step in STEPS else "feel_up"
-    film, title, below, big_emo, small_emo, way, tint = STEPS[step_key]
+    _, title, below, big_emo, small_emo, way, tint = STEPS[step_key]
     accent, bdr_tint = _STEP_ACCENT.get(step_key, (SKY, SKY_BORDER))
 
     done = bool(getattr(g, "got", False)) if g is not None else False
@@ -441,84 +491,63 @@ def draw_practice(out, g, ui, step, progress, seconds, message):
     secs = min(3.0, max(0.0, _safe_float(seconds, 0.0)))
     msg = _clean_text(message)
 
-    # Outer white card
+    # Outer white card spanning x 680..1603, y 20..499
     card_border = MINT if done else BORDER_CARD
     card_bw = 3 if done else 1
     _draw_card(out, X, Y, W, H, CARD_R, BG_CARD, card_border, card_bw)
 
     if step_key == "done":
-        _draw_confetti(out, t, dense=False, clear_box=(X + 70, Y + 52, X + W - 70, Y + 408))
+        _draw_confetti(out, t, dense=False, clear_box=(LEFT_X + 48, Y + 52, LEFT_X + LEFT_W - 48, Y + 392))
 
-    # 1. Step header (pill + 8-dot progress strip)
+    # Right side: large live robot arm view + subtle tracking name
+    _draw_live_robot(out, g, ui, done)
+
+    # Left side 1: step pill + 8-dot progress strip
     _draw_practice_header(out, ui, step_key, done)
 
-    # 2. Hero emoji medallion (left) + title & explanation (right)
-    hero_cx = X + 106
-    hero_cy = Y + 114
+    # Left side 2: large hero emoji medallion (diameter 172, emoji >= 154 px)
     _draw_animated_hero(
-        out, ui, hero_cx, hero_cy, 52,
+        out, ui, LEFT_CX, Y + 148, 86,
         big_emo, small_emo, way, tint, accent, bdr_tint,
-        t, done=done, age=t,
+        t, done=done, age=t, emoji_scale=1.80,
     )
 
-    tx = X + 184
-    tw = W - 208
+    # Left side 3: title (1 or 2 lines in fixed vertical band) + fixed subtitle / "Got it!" slot
     title_col = MINT_DARK if done else INK_PRIMARY
-    ui.text(out, title, tx, Y + 106, 36, title_col, weight=800, align="left", width=tw)
+    lines = _split_title(title)
+    if len(lines) == 1:
+        ui.text(out, lines[0], LEFT_CX, Y + 294, 42, title_col, weight=800, align="center", width=LEFT_W)
+    else:
+        ui.text(out, lines[0], LEFT_CX, Y + 276, 36, title_col, weight=800, align="center", width=LEFT_W)
+        ui.text(out, lines[1], LEFT_CX, Y + 316, 36, title_col, weight=800, align="center", width=LEFT_W)
 
     if done:
-        # Unmistakable green "Got it!" pill
-        gw, gh = 132, 34
-        gy = Y + 122
-        _draw_card(out, tx, gy, gw, gh, gh // 2, MINT_SOFT, MINT_BORDER, 1)
-        ui.text(out, "Got it!", tx + gw // 2, gy + 24, 22, MINT_DARK, weight=800, align="center", width=gw - 16)
+        gw, gh = 148, 34
+        gy = Y + 334
+        _draw_card(out, LEFT_CX - gw // 2, gy, gw, gh, gh // 2, MINT_SOFT, MINT_BORDER, 1)
+        ui.text(out, "Got it!", LEFT_CX, gy + 24, 22, MINT_DARK, weight=800, align="center", width=gw - 16)
     elif step_key in COUNTED[:4] and prog >= 1.0:
-        ui.text(out, "Good. Stay there", tx, Y + 148, 23, MINT_DARK, weight=800, align="left", width=tw)
+        ui.text(out, "Good. Stay there", LEFT_CX, Y + 358, 24, MINT_DARK, weight=800, align="center", width=LEFT_W)
     else:
-        ui.text(out, below, tx, Y + 148, 22, INK_SECONDARY, weight=600, align="left", width=tw)
+        ui.text(out, below, LEFT_CX, Y + 358, 22, INK_SECONDARY, weight=600, align="center", width=LEFT_W)
 
-    # 3. 3D animation (2:1, 448x224)
-    wrong_demo = step_key == "feel_left" and "camera" in msg.lower()
-    if wrong_demo:
-        film = "wrong"
-
-    has_bar = step_key in COUNTED[:4] or step_key == "lift"
-    has_msg = bool(msg) and not done
-    has_footer = (step_key == "done") or has_bar or has_msg
-    pic_rect = PICTURE if has_footer else PICTURE_IDLE
-
-    pic_border = MINT if done else (AMBER if wrong_demo else BORDER_CARD)
-    pic_bw = 3 if done else (2 if wrong_demo else 1)
-    _show_film(out, ui, film, t, pic_rect, 16, BG_CARD, pic_border, pic_bw)
-
-    # 4. Contextual footer (button / alert banner / progress bar + lift seconds)
+    # Left side 4: fixed footer slots (never shift elements above)
     if step_key == "done":
         draw_button(out, ui, AGAIN, "Practise again", "N", style="quiet")
         return
 
-    if has_msg:
-        bx, bw = X + 34, W - 68
-        if has_bar:
-            # Prominent amber hint banner + compact green progress bar underneath
-            _draw_card(out, bx, Y + 412, bw, 36, 12, AMBER_SOFT, AMBER, 2)
-            ui.text(out, msg, CX, Y + 437, 20, AMBER_DARK, weight=800, align="center", width=bw - 24)
-            if step_key == "lift":
-                _draw_progress_bar(out, bx, Y + 455, bw - 92, 12, prog)
-                ui.text(out, f"{secs:.1f} s", X + W - 34, Y + 467, 19, MINT_DARK,
-                        weight=800, align="right", width=80)
-            else:
-                _draw_progress_bar(out, bx, Y + 455, bw, 12, prog)
-        else:
-            _draw_card(out, bx, Y + 418, bw, 44, 14, AMBER_SOFT, AMBER, 2)
-            ui.text(out, msg, CX, Y + 448, 22, AMBER_DARK, weight=800, align="center", width=bw - 24)
-    elif step_key == "lift":
-        bx, bw = X + 34, W - 68
-        _draw_progress_bar(out, bx, Y + 430, bw - 100, 18, prog)
-        ui.text(out, f"{secs:.1f} s", X + W - 34, Y + 447, 23, MINT_DARK,
-                weight=800, align="right", width=88)
+    # Fixed slot for amber hint banner (y = 400..439)
+    if msg and not done:
+        _draw_card(out, LEFT_X, Y + 380, LEFT_W, 40, 12, AMBER_SOFT, AMBER, 2)
+        ui.text(out, msg, LEFT_CX, Y + 407, 20, AMBER_DARK, weight=800, align="center", width=LEFT_W - 20)
+
+    # Fixed slot for progress bar + lift seconds (y = 455..471)
+    if step_key == "lift":
+        _draw_progress_bar(out, LEFT_X, Y + 435, LEFT_W - 88, 16, prog)
+        ui.text(out, f"{secs:.1f} s", LEFT_X + LEFT_W, Y + 450, 22, MINT_DARK,
+                weight=800, align="right", width=80)
     elif step_key in COUNTED[:4]:
-        bx, bw = X + 34, W - 68
-        _draw_progress_bar(out, bx, Y + 430, bw, 18, prog)
+        _draw_progress_bar(out, LEFT_X, Y + 435, LEFT_W, 16, prog)
 
 
 # ---------------------------------------------------------------------------

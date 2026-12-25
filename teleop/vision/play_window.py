@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 import ui_kit
-from play_film import draw_watch
+from play_film import STEPS as FILMED, draw_watch
 from play_view import draw_play
 from play_welcome import draw_welcome
 
@@ -50,6 +50,29 @@ def _warning(live):
     return None
 
 
+def _panel(live):
+    """The arm's live picture for the card at the right, 320 wide and 440 high; room for the version button below."""
+    from arm_live import picture
+    out = np.full((440, 320, 3), 255, np.uint8)
+    robot = picture(live, (320, 336))
+    if robot is None:
+        from arm_view3d import picture as plain
+        return _upright(plain(live))
+    out[:336] = robot
+    return out
+
+
+def _big(live):
+    """The same, large, for the practice page (play_film.LIVE)."""
+    from arm_live import picture
+    from arm_view3d import picture as plain
+    from play_film import LIVE
+    robot = picture(live, LIVE[2:])
+    if robot is None and (robot := plain(live)) is not None:
+        robot = cv2.resize(robot, LIVE[2:])
+    return robot
+
+
 def _upright(robot):
     """The arm's picture (440 wide, 320 high) for the window's upright place: 320 wide, 440 high."""
     if robot is None:
@@ -61,11 +84,12 @@ def _upright(robot):
 
 
 def render_play(image, arm, live, fps, elapsed_ms, filtered=True, recording=False):
-    from arm_view3d import picture
     camera = image.copy() if image.shape[:2] == (480, 640) else cv2.resize(image, (640, 480))
     _skeleton(camera, arm, filtered, live.state == "LIVE")
     g = copy.copy(live.guide_view)
-    g.camera, g.robot, g.warn = camera, _upright(picture(live)), _warning(live)
+    practice = g.step in FILMED                 # there the arm is in the card in the middle, and nowhere else
+    g.camera, g.warn = camera, _warning(live)
+    g.robot, g.robot_big = (None, _big(live)) if practice else (None if g.step == "welcome" else _panel(live), None)
     g.fps, g.recording, g.fault = fps, recording, bool(live.fault)
     seconds = int(elapsed_ms / 1000)
     g.clock = f"{seconds // 60:02d}:{seconds % 60:02d}"
