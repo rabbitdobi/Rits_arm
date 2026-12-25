@@ -133,14 +133,18 @@ class DashboardThread:
                     self.drawn += 1
                     self.waiting_since = None if self.job is None else time.monotonic()
                     self.condition.notify_all()
-                # Nobody is filmed before they agreed to it on the welcome page.
-                asked = getattr(job["live"].guide_view, "step", None) == "welcome"
-                if self.recording and not asked:
+                # Nobody is filmed before they agreed to it on the welcome page: the video is black meanwhile. It must
+                # go on: made up for afterwards, a minute of pages took 3 s and more, and the arm was stopped
+                # ("Display not updating", 2026-12-25 13:25).
+                film = picture
+                if getattr(job["live"].guide_view, "step", None) == "welcome":
+                    film = np.zeros_like(picture)
+                if self.recording:
                     try:
                         if recorder is None:
                             height, width = picture.shape[:2]
                             recorder = self.open_recorder((width, height))
-                        recorder.write(picture, job["elapsed_ms"])
+                        recorder.write(film, job["elapsed_ms"])
                     except Exception as error:
                         self.recording = False
                         print(f"VIDEO INCOMPLETE: recording stopped: {error}", file=sys.stderr)
