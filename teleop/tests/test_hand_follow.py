@@ -782,6 +782,37 @@ class HandPlaceTests(FollowRig):
             got = place(frame, i * .07)
         self.assertAlmostEqual(got["elbow"], want, delta=1)
 
+    @staticmethod
+    def shoulder_at(frame, z):
+        """The same frame with the shoulder, seen at the same place in the picture, at this depth."""
+        out = json.loads(json.dumps(frame))
+        p = out["human_arm"]["points"]["Right_Shoulder"]
+        p.update(X_m=p["X_m"] / p["Z_m"] * z, Y_m=p["Y_m"] / p["Z_m"] * z, Z_m=z)
+        return out
+
+    def test_the_wall_behind_dark_clothes_is_no_shoulder(self):
+        # 2026-12-25 14:09: 2.7 m instead of 1.5 stayed in memory, and nobody could start for 79 s.
+        place, frame = HandPlace(), world(**POSE)
+        want, real = place(frame, 0.0)["elbow"], frame["human_arm"]["points"]["Right_Shoulder"]["Z_m"]
+        for i in range(1, 60):
+            got = place(self.shoulder_at(frame, real + 1.2), i * .07)
+        self.assertAlmostEqual(got["elbow"], want, delta=1)
+
+    def test_a_wrong_far_depth_goes_with_the_hand_beside_the_shoulder(self):
+        # The hand was as far from the camera as the shoulder: the right depth never counted.
+        place, frame = HandPlace(), json.loads(json.dumps(world(**POSE)))
+        points = frame["human_arm"]["points"]
+        z = points["Right_Shoulder"]["Z_m"]
+        for name, side in (("Right_Elbow", .22), ("Right_Wrist", .25)):
+            points[name].update(X_m=points["Right_Shoulder"]["X_m"] - side, Z_m=z - .05)
+        want = HandPlace()(frame, 0.0)["elbow"]
+        for i in range(30):
+            place(self.shoulder_at(frame, z + .35), i * .07)
+        for i in range(30, 65):
+            got = place(frame, i * .07)
+        self.assertAlmostEqual(place._depth(), z, delta=.01)
+        self.assertAlmostEqual(got["elbow"], want, delta=1)
+
     def test_a_hand_held_before_the_shoulder_for_long_is_no_new_shoulder(self):
         place, frame = HandPlace(), world(**POSE)
         for i in range(30):

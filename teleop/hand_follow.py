@@ -22,6 +22,8 @@ from arm_model import GOOD_START, REACH
 
 SHOULDER_S, HIDDEN_M = 2.0, 0.15  # HandPlace: memory of the shoulder's depth; this much nearer is a hand before it
 OTHER_RAY = 0.3                   # the shoulder seen this far beside its last place (metres at 1 m) ...
+TOO_FAR_M = 0.65, 0.45            # a shoulder this far behind the wrist, the elbow, is the wall behind the person
+APART_M = 0.15, 0.12              # wrist and elbow this far beside the shoulder do not hide it
 BEHIND_M = 0.10                   # a shoulder this far behind the wrist is seen itself
 FARTHEST_M = 4.0                  # the D455 sometimes sends whole frames of 65.5 m (2026-12-24 21:23)
 NEAREST_M = 0.08                  # a wrist nearer to the shoulder has no direction
@@ -125,7 +127,11 @@ class HandPlace:
 
     def _shoulder(self, points, wrist, now):
         p = points.get("Right_Shoulder") or {}
-        place = _xyz(p)
+        place, elbow = _xyz(p), _xyz(points.get("Right_Elbow") or {})
+        # Dark clothes: 2.7 m, the wall, instead of 1.5. It stayed in memory, and nobody could start for 79 s
+        # (2026-12-25 14:09).
+        if place is not None and any(j is not None and place[2] - j[2] > far for j, far in zip((wrist, elbow), TOO_FAR_M)):
+            place = None
         if place is not None:
             last, self.ray = self.ray, (place[0] / place[2], place[1] / place[2])
             # ... and at another depth is somebody else's. 2026-12-25 13:30: someone at 1.66 m behind the participant was
@@ -133,9 +139,11 @@ class HandPlace:
             if last and self.depths and math.dist(last, self.ray) > OTHER_RAY and abs(self._depth() - place[2]) > HIDDEN_M:
                 self.depths, self.nearer_since = [], None
             near = bool(self.depths) and self._depth() - place[2] > HIDDEN_M
-            behind = wrist is not None and place[2] - wrist[2] > BEHIND_M
-            # Much nearer is the hand in front of it. Only if it is that for long, and still behind the wrist, the
-            # person came nearer.
+            behind = wrist is not None and place[2] - wrist[2] > BEHIND_M or all(
+                j is not None and math.dist((j[0] / j[2], j[1] / j[2]), self.ray) * place[2] > apart
+                for j, apart in zip((wrist, elbow), APART_M))
+            # Much nearer is the hand in front of it. Only if it is that for long, and still behind the wrist or
+            # beside the whole arm, the person came nearer.
             self.nearer_since = None if not (near and behind) else self.nearer_since or now
             if near and behind and now - self.nearer_since > SHOULDER_S:
                 self.depths, self.nearer_since, near = [], None, False
