@@ -225,6 +225,7 @@ class Guide:
         home, at = self.arm.home, self.arm.present or self.arm.goal
         return (self.arm.follow is not None and self.page is None and self.arm.state == "WAIT" and not self.arm.go
                 and self.round is None and not (self.started and self.practising)
+                and len(self.results) < ROUNDS                  # after the last one the questionnaire is there
                 and all(abs(at[m] - home[m]) <= AT_HOME for m in home))        # it also waits where it got stuck
 
     def _change_tracking(self, now):
@@ -570,7 +571,7 @@ class Guide:
             step=self.step, progress=progress, seconds=self.held, t=now, hand=hand, elbow=elbow, shoulder=shoulder,
             target=target, stats=dict(self.stats), fingers=None if digits is None else list(digits),
             message=self.note if self.practising and now - self.note_t < NOTE_S else None,
-            page=self.page, name=self.typing, notes=NOTES,
+            page=self.page, name=self.typing, notes=NOTES, guest=self.role == "guest",
             tracking=None if self.arm.follow is None else VERSIONS[self.tracking], may_change=self.may_change(),
             feel=self.feel, moving=self.arm.state == "HOME", practising=self.practising, placed=self.placed, rounds=ROUNDS, results=list(self.results),
             left=None if self.round is None else max(0.0, ROUND_S - ((self.round["end"] or now) - self.round["start"])),

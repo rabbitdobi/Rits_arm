@@ -9,6 +9,7 @@ import numpy as np
 from play_feel import draw_feel_camera
 from play_film import AGAIN, STEPS as FILMED, draw_practice
 from play_rounds import BUTTONS, draw_button, draw_round_card
+from survey import draw_survey
 
 # ---------------------------------------------------------------------------
 # Immutable Layout & Palette Constants (BGR tuples)
@@ -996,8 +997,10 @@ def draw_play(out, g, ui):
     _draw_camera_panel(out, g, ui, step, progress, seconds, t, message)
     _draw_guide_panel(out, g, ui, step, progress, seconds, t, message)
     if step not in FILMED:                      # the practice card reaches to the right edge, with the live arm in it
-        _draw_robot_panel(out, g, ui, step)
-        _draw_tracking(out, g, ui)
+        # After the last round the arm is done, and its place is for the questionnaire.
+        if step not in ("final", "cheer") or not draw_survey(out, g, ui, t):
+            _draw_robot_panel(out, g, ui, step)
+            _draw_tracking(out, g, ui)
     _draw_bottom_bar(out, g, ui, fault)
 
     return None

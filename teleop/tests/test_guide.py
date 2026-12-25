@@ -860,6 +860,36 @@ class FilmingTests(GuideRig):
             thread.close()
 
 
+@unittest.skipIf(cv2 is None or not hasattr(cv2, "QRCodeEncoder"), "needs OpenCV with QR codes")
+class SurveyTests(unittest.TestCase):
+    FORM = "https://docs.google.com/forms/d/e/1FAIpQLSd" + "aB3-_x9Z" * 6 + "/viewform"
+
+    def window(self, step="final", line=FORM + "?entry.1234567890=P01", t=3.1, **more):
+        import numpy as np
+        import survey
+        import ui_kit
+        from play_view import draw_play
+        g = SimpleNamespace(**{**dict(step=step, t=t, name="p7", guest=True, results=[2, 0, 1], rounds=3,
+                                      tracking=("V1 Normal", "x"), may_change=False), **more})
+        out = np.zeros((608, 1624, 3), np.uint8)
+        with patch.object(survey, "_link", lambda: line):
+            draw_play(out, g, ui_kit)
+        return cv2.QRCodeDetector().detectAndDecode(out)[0]
+
+    def test_a_participant_gets_the_form_with_the_number_filled_in(self):
+        for step in ("final", "cheer"):
+            for t in (0.0, 1.4, 3.1, 7.7):
+                self.assertEqual(self.window(step, t=t), self.FORM + "?entry.1234567890=P07")
+
+    def test_a_typed_name_never_goes_into_the_link(self):
+        for name in ("Anna", "P1 Anna", "", None):
+            self.assertEqual(self.window(name=name), self.FORM)
+
+    def test_no_code_for_the_team_during_the_rounds_or_without_a_link(self):
+        for more in (dict(guest=False), dict(step="next"), dict(step="judge"), dict(line=None)):
+            self.assertEqual(self.window(**more), "")
+
+
 @unittest.skipIf(cv2 is None, "needs OpenCV")
 class FilmTests(unittest.TestCase):
     def test_every_step_has_its_film_and_the_window_goes_on_without(self):
