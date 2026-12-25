@@ -6,6 +6,8 @@ import math
 
 import cv2
 
+from play_film import WATCH_BUTTONS
+
 from play_rounds import (
     _draw_card,
     _fill_rounded_rect,
@@ -32,6 +34,7 @@ BUTTONS = {
         "agree": (632, 434, 360, 70),
         "back": (44, 24, 136, 48),
     },
+    "watch": WATCH_BUTTONS,
 }
 
 # ---------------------------------------------------------------------------

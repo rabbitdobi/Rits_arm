@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 import ui_kit
+from play_film import draw_watch
 from play_view import draw_play
 from play_welcome import draw_welcome
 
@@ -70,7 +71,10 @@ def render_play(image, arm, live, fps, elapsed_ms, filtered=True, recording=Fals
     g.clock = f"{seconds // 60:02d}:{seconds % 60:02d}"
     out = np.empty((*SIZE, 3), np.uint8)
     if g.step == "welcome":
-        draw_welcome(out, g, ui_kit, g.t)
+        if g.page == "watch":
+            draw_watch(out, g, ui_kit)
+        else:
+            draw_welcome(out, g, ui_kit, g.t)
         return out
     draw_play(out, g, ui_kit)
     return out

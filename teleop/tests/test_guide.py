@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 import linux_teleop
-from guide import FEEL, FEEL_KEEP, FEEL_MOST_S, HOLD_S, JUDGE_S, NAME_LETTERS, NOTICE, ROUND_S, VERSIONS, Guide, is_rock, is_v
+from guide import DONE_S, FEEL, FEEL_KEEP, FEEL_MOST_S, GOT_S, HOLD_S, JUDGE_S, NAME_LETTERS, NOTICE, MISSES, ROUND_S, VERSIONS, Guide, is_rock, is_v
 from hand_link import HandLink, MirrorWithHand
 from test_arm_mirror import world
 import arm_side
@@ -51,7 +51,7 @@ class GuideRig(FollowRig):
         self.arm.start_delay, self.arm.not_before = 0.0, None
         self.k = 0
         self.key("r")                         # a new run: nobody has started yet
-        self.type("1Tester\r\r")
+        self.type("1Tester\r\r\r")
         self.show(OPEN, seconds=.3)
 
     def show(self, digits, frame=None, seconds=DT, key=0xFF):
@@ -107,6 +107,10 @@ class GuideTests(GuideRig):
         self.assertEqual((self.guide.page, self.arm.state), ("notes", "WAIT"))      # not agreed yet
         self.assertEqual([e for e in self.log if e["kind"] == "participant"][-1]["name"], "Tester")
         self.press("agree")
+        self.assertEqual((self.guide.page, self.show(V, seconds=5), self.arm.state), ("watch", "welcome", "WAIT"))   # the film
+        self.press("back")
+        self.press("agree")
+        self.press("next")
         entry = [e for e in self.log if e["kind"] == "participant"][-1]
         self.assertEqual([entry[k] for k in ("name", "role", "person", "agreed_to")],
                          ["Sqq RGTP 201", "guest", self.guide.person, NOTICE])
@@ -139,7 +143,7 @@ class GuideTests(GuideRig):
         self.key("1")
         self.assertEqual(self.trials()[0]["name"], "Tester")
         self.key("r")
-        self.type("1Next One\r\r")
+        self.type("1Next One\r\r\r")
         self.assertEqual((self.guide.name, self.guide.results), ("Next One", []))
 
     def test_without_a_sign_the_arm_never_starts(self):
@@ -268,7 +272,7 @@ class GuideTests(GuideRig):
         self.show(OPEN, frame=moved_to(**at), seconds=.8)
         at = self.go(at, dict(up=.10, away=.09), 1.5)
         self.show(OPEN, frame=moved_to(**at), seconds=.3)
-        self.assertEqual((self.guide.step, self.guide.view.message), ("feel_left", "Go left, not to the camera"))
+        self.assertEqual((self.guide.step, self.guide.view.message), ("feel_left", "Not to the camera: close to your face"))
 
     def test_meanwhile_the_palm_stays_above_what_is_on_the_table(self):
         self.start()
@@ -290,6 +294,70 @@ class GuideTests(GuideRig):
             self.assertGreater(high(), last - .02)
             last = high()
         self.assertLess(last, .14)
+
+    def test_reaching_out_can_be_done_from_far_out(self):
+        # A walk through the tutorial on 2026-12-25: far out already, the step could not be done and took its 12 s.
+        self.start()
+        self.guide.feel = FEEL.index("feel_out")
+        for near in (.29, .325, .345):
+            self.guide.step, self.guide.got, self.guide.held = "feel_up", None, 0.0
+            self.guide.feel = FEEL.index("feel_out")
+            place = [near]
+            model = Mock(points=lambda pose: dict(palm=(place[0], .24)))
+            with patch.object(self.arm, "model", model):
+                for i in range(40):
+                    place[0] = min(.357, near + .005 * i)
+                    self.guide.last += DT
+                    self.guide._feel(self.guide.last, DT)
+                    if self.guide.feel > FEEL.index("feel_out"):
+                        break
+            self.assertEqual(self.guide.feel, FEEL.index("feel_out") + 1, near)
+            self.assertLess(i * DT, 2.5, near)
+
+    def test_what_was_done_stays_done(self):
+        # 2026-12-24 22:58: "Got it!" came, the hand moved on, it was taken back and the step took 14 s.
+        self.start()
+        at = self.go({}, dict(up=.10))
+        for _ in range(60):
+            self.show(OPEN, frame=moved_to(**at))
+            if self.guide.view.got:
+                break
+        self.assertTrue(self.guide.view.got)
+        self.show(OPEN, frame=moved_to(up=0), seconds=GOT_S / 2)
+        self.assertEqual((self.guide.step, self.guide.view.progress), ("feel_up", 1.0))
+        self.show(OPEN, frame=moved_to(up=0), seconds=GOT_S)
+        self.assertEqual(self.guide.step, "feel_left")
+        self.assertFalse(self.guide.view.got)
+
+    def grasp(self, side=0.0):
+        """From the open hand to the hand open again, at this place."""
+        for i in range(30):
+            self.show(OPEN, frame=moved_to(up=-.004 * min(i, 20)))
+        self.show(FIST, frame=moved_to(up=-.08), seconds=1.2)
+        at = self.go(dict(up=-.08), dict(up=.14), digits=FIST)
+        self.show(FIST, frame=moved_to(**at), seconds=HOLD_S + 1)
+        self.assertEqual(self.guide.step, "open")
+        at = self.go(at, dict(up=.14, side=side, away=-.05 if side else 0), digits=FIST)
+        self.show(OPEN, frame=moved_to(**at), seconds=1.0)
+        return self.guide.step
+
+    def test_opened_beside_the_bowl_is_no_success(self):
+        self.start()
+        self.guide.feel = len(FEEL)
+        for _ in range(MISSES):
+            self.assertEqual((self.grasp(), self.guide.view.message), ("lower", "First left to the bowl, then open. Again!"))
+        self.assertEqual(self.grasp(), "done")                      # nobody is kept here for ever
+
+    def test_practise_again(self):
+        from play_view import buttons
+        self.start()
+        self.guide.feel = len(FEEL)
+        self.assertEqual(self.grasp(side=.16), "done")
+        self.assertIn("n", buttons(self.guide.view))
+        self.mouse("n")
+        self.assertEqual((self.guide.step, self.arm.state, self.guide.practising), ("lower", "LIVE", True))
+        self.key("n")                                               # only there
+        self.assertEqual(self.guide.step, "lower")
 
     def test_nobody_gets_stuck_and_nobody_sweeps_the_table(self):
         self.start()
@@ -321,10 +389,12 @@ class GuideTests(GuideRig):
         self.show(FIST, frame=moved_to(up=.14), seconds=1.5)
         self.assertTrue(0 < self.guide.view.progress < 1)
         self.assertEqual(self.show(FIST, frame=moved_to(up=.14), seconds=HOLD_S), "open")
-        self.assertEqual(self.show(OPEN, frame=moved_to(up=.14), seconds=1.5), "done")
+        self.go(dict(up=.14), dict(up=.14, side=.16, away=-.05), digits=FIST)
+        self.assertEqual(self.guide.step, "open")
+        self.assertEqual(self.show(OPEN, frame=moved_to(up=.14, side=.16, away=-.05), seconds=1.5), "done")
         self.assertEqual(self.guide.stats["successes"], 1)
         self.assertGreaterEqual(self.guide.stats["best_hold"], HOLD_S)
-        self.assertEqual((self.show(OPEN, seconds=5), self.arm.state), ("next", "WAIT"))       # once is enough
+        self.assertEqual((self.show(OPEN, seconds=DONE_S + 2), self.arm.state), ("next", "WAIT"))       # once is enough
         self.show(OPEN, seconds=5)
         self.assertEqual(self.arm.state, "WAIT")
         self.assertIn("done", [e["step"] for e in self.log if e.get("kind") == "guide"])
@@ -494,6 +564,7 @@ class GuideTests(GuideRig):
         self.type("Ann")
         self.press("next")
         self.press("agree")
+        self.press("next")
         self.show(OPEN, seconds=.3)
         self.mouse("t")                                             # skip the practice
         self.show(OPEN, seconds=.3)
@@ -739,7 +810,7 @@ class FreshStartTests(GuideRig):
         self.both.guide = self.guide = Guide(self.arm, hand)
 
     def test_the_first_person_of_a_run(self):
-        for frames, letters in ((0, "2"), (3, "2"), (0, "1Ann\r\r"), (3, "1Ann\r\r")):
+        for frames, letters in ((0, "2"), (3, "2"), (0, "1Ann\r\r\r"), (3, "1Ann\r\r\r")):
             with self.subTest((frames, letters)):
                 self.fresh()
                 for _ in range(frames):
@@ -779,12 +850,34 @@ class FilmingTests(GuideRig):
                 frame()
                 self.type(letters)
             frame()
-            self.assertEqual(film.write.call_count, 0)
+            self.type("\r")
+            frame()
+            self.assertEqual((self.guide.page, film.write.call_count), ("watch", 0))        # nor while the film is shown
             self.type("\r")
             frame()
             self.assertEqual(film.write.call_count, 1)
         finally:
             thread.close()
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class FilmTests(unittest.TestCase):
+    def test_every_step_has_its_film_and_the_window_goes_on_without(self):
+        import numpy as np
+        import play_film
+        import ui_kit
+        self.assertEqual(set(play_film._films()), {step[0] for step in play_film.STEPS.values()} | {"wrong", "all"})
+        self.assertLess(abs(play_film.film_seconds("all") - 22.2), .2)
+        for films in (play_film._films(), {}, {"up": [np.zeros(9, np.uint8)]}):      # there, missing, broken
+            play_film._picture.cache_clear()
+            with patch.object(play_film, "_films", lambda films=films: films):
+                for age in (0, 1.1, 22.1, 500.0, float("nan"), None):
+                    out = np.zeros((608, 1624, 3), np.uint8)
+                    play_film.draw_watch(out, SimpleNamespace(page_age=age), ui_kit)
+                    for step in play_film.STEPS:
+                        for message in (None, "Not to the camera: close to your face"):
+                            play_film.draw_practice(out, SimpleNamespace(age=age, got=False), ui_kit, step, .5, 1.0, message)
+        play_film._picture.cache_clear()
 
 
 class OldModesTests(FollowRig):

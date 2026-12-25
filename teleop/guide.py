@@ -7,6 +7,7 @@ The practice and every round start with a V sign held for SIGN_S, so nobody reac
 surprised. Once started, the arm goes on by itself when it sees the operator again, and after S and G. In seven runs of 2026-12-24 (12 minutes) no such sign was seen by accident.
 After the last round, index and little finger up (rock) starts the party. It moves nothing.
 
+After the notes a participant sees the whole film once (vision/play_film.py).
 Practice begins with an empty hand: up, to the side of the bowl, out, to the side of the sponge (FEEL; idea by
 Antigravity). The hand's directions are not those of the room: who wants to go to the bowl pushes the hand at the
 camera, and the arm only stretches. So left and out come one after the other, and that mistake is named. Meanwhile
@@ -46,12 +47,19 @@ GO_S = 5.0                      # after the sign the arm must start within this 
 UP, DOWN, APART = 110, 90, 50   # finger values: index and middle above UP, ring and little below DOWN
 LOW, NOT_LOW = 0.135, 0.165     # robot palm: low enough to grasp; too high again
 LIFTED, HOLD_S = 0.05, 3.0      # this much higher for this long
-DONE_S = 4.0
+DONE_S = 8.0                    # time to ask for another try (key N)
+BOWL_DEG, MISSES = 25.0, 2      # base turned this far to the bowl's side: over it; so many tries before it goes on anyway
 FEEL = ("feel_up", "feel_left", "feel_out", "feel_right")
-FEEL_UP, FEEL_LEFT, FEEL_OUT, FEEL_RIGHT = 0.21, 30.0, 0.335, 20.0     # palm height, base deg, palm out, base deg
-FEEL_WAY = 0.04                 # out by at least this much, or being out there already would do
-FEEL_KEEP, FEEL_CLEAR = 0.19, 0.17      # the palm is kept this high, once it was; without the second no way sideways
-FEEL_HOLD_S, FEEL_HINT_S, FEEL_MOST_S = 0.8, 5.0, 12.0  # done, with time to see it; say more; go on anyway
+FEEL_UP, FEEL_LEFT, FEEL_OUT, FEEL_RIGHT = 0.21, 20.0, 0.335, 20.0     # palm height, base deg, palm out, base deg
+# First time on the arm (2026-12-24 22:58): the hand went left 50 cm in front of the shoulder and the base did not get
+# to 30 deg in 12 s. On good ways to the bowl it is 12-22 cm in front. So it is told to stay close to the face.
+FEEL_WAY, FEEL_FAR = 0.04, 0.35 # out by at least this much, or being out there already would do; as good as the end
+# The goal is kept this high, once it was: the loaded shoulder hangs 3-5 cm lower, so the palm stays above 18 cm.
+# Without the second (the palm itself) no way sideways.
+FEEL_KEEP, FEEL_CLEAR = 0.235, 0.17
+# There for FEEL_HOLD_S is done, and stays so: it is praised for GOT_S whatever the hand does. (Before, "Got it!" came
+# and went, and 14 s were lost.) Say more after FEEL_HINT_S; go on anyway after FEEL_MOST_S.
+FEEL_HOLD_S, GOT_S, FEEL_HINT_S, FEEL_MOST_S = 0.3, 0.6, 4.0, 12.0
 ROUNDS = 3                      # from the experiment plan
 # 24 whole grasps of 2026-12-24 (open hand, grip, 5 cm up, open again): median 16 s, 90% within 35 s, longest 58 s.
 ROUND_S = 60.0
@@ -102,6 +110,9 @@ class Guide:
         self.typing, self.name = "", None
         self.practising = True
         self.feel, self.near = 0, None           # which step of FEEL; nearest place of the palm in it
+        self.got = None                          # since when this step of FEEL is done
+        self.misses = 0                          # times the hand opened beside the bowl
+        self.page_t = None                       # since when the page is there
         self.results = []                        # 2 in the bowl, 1 lifted, 0 missed
         self.asking = None                       # since when a result is asked for again (key C)
         self.placed = False                      # the sponge is back and nobody reaches in (key P)
@@ -129,9 +140,9 @@ class Guide:
         if self.page == "who":
             if key in (ord("1"), ord("2")):
                 self.choose("guest" if key == ord("1") else "team")
-        elif self.page == "notes":
+        elif self.page in ("notes", "watch"):
             if enter:
-                self.choose("agree")
+                self.choose("agree" if self.page == "notes" else "next")
         elif enter:
             self.choose("next")
         elif key in (8, 127):
@@ -158,7 +169,10 @@ class Guide:
         elif move == ("notes", "back"):
             self.page = "name"
         elif move == ("notes", "agree"):
-            self.name = name
+            self.name, self.page = name, "watch"         # the film, before anything moves
+        elif move == ("watch", "back"):
+            self.page = "notes"
+        elif move == ("watch", "next"):
             self._enter()
 
     def _enter(self):
@@ -194,6 +208,9 @@ class Guide:
         elif key == "p" and not self.practising and self.round is None and len(self.results) < ROUNDS:
             self.placed, self.asking = True, None
             self._back()                         # it is there already, unless something kept it from it
+        elif key == "n" and self.practising and self.step == "done":
+            self.misses = 0
+            self._go("lower", now)
         elif key == "t":
             if self.practising:
                 self._rounds(now)
@@ -441,30 +458,35 @@ class Guide:
         step = FEEL[self.feel]
         if self.step != step:
             self._go(step, now)
-            self.near = None
+            self.near = self.got = None
         if self.arm.present is None:
             return 0.0
         out, up = self.arm.model.points(self.arm.present)["palm"]
         base = self.arm.signs[1] * (self.arm.present[1] - self.arm.home[1]) * 360 / 4096       # + to the bowl
         self.near = out if self.near is None else min(self.near, out)
         # Never pushed up by this: it follows the hand up and stays there.
-        self.arm.follow.least_up = max(self.arm.follow.least_up, min(FEEL_KEEP, up - 0.005))
+        goal = self.arm.model.points(self.arm.goal)["palm"][1]
+        self.arm.follow.least_up = max(self.arm.follow.least_up, min(FEEL_KEEP, goal - 0.005))
         age, more = now - self.since, None
         if step == "feel_up":
             progress, more = (up - 0.14) / (FEEL_UP - 0.14), "A little higher"
         elif step == "feel_left":
-            progress, more = base / FEEL_LEFT, "Further left, past your face"
-            if out > FEEL_OUT and base < FEEL_LEFT / 2 and age > 1.0:
-                self._hint("Go left, not to the camera", now)
+            progress, more = base / FEEL_LEFT, "A little further left"
+            if out > FEEL_OUT and progress < 1 and age > 1.0 and self.got is None:
+                self._hint("Not to the camera: close to your face", now)
         elif step == "feel_out":
-            progress, more = min((out - self.near) / FEEL_WAY, 1 - (FEEL_OUT - out) / 0.10), "Closer to the camera"
-            if self.near > FEEL_OUT - FEEL_WAY:
-                more = "First pull your hand back"
+            # Whoever is far out already has less way left: the arm ends at 36 cm.
+            way = min(FEEL_WAY, max(0.005, FEEL_FAR - self.near))
+            progress, more = min((out - self.near) / way, 1 - (FEEL_OUT - out) / 0.10), "Closer to the camera"
         else:
             progress, more = -base / FEEL_RIGHT, "Further right, to the robot"
         progress = max(0.0, min(1.0, progress))
         self.held = self.held + dt if progress >= 1 else 0.0
-        if self.held >= FEEL_HOLD_S or (age > FEEL_MOST_S and up >= FEEL_CLEAR):
+        if self.got is None and self.held >= FEEL_HOLD_S:
+            self.got, self.note = now, None
+        if self.got is not None:
+            progress = 1.0
+        if (self.got is not None and now - self.got >= GOT_S) or (self.got is None and age > FEEL_MOST_S and up >= FEEL_CLEAR):
             self.feel += 1
             self.note = None
             if self.feel == len(FEEL):
@@ -510,8 +532,15 @@ class Guide:
                 self._hint("Keep it up", now)
             return min(1.0, self.held / HOLD_S)
         elif self.step == "open":
-            if let_go:
+            over = self.arm.signs[1] * (self.arm.present[1] - self.arm.home[1]) * 360 / 4096 >= BOWL_DEG
+            if let_go and (over or self.misses >= MISSES):
                 self._go("done", now)
+            elif let_go:                         # dropped beside the bowl: that is no success
+                self.misses += 1
+                self._go("lower", now)
+                self._hint("First left to the bowl, then open. Again!", now)
+            elif not over and now - self.since > FEEL_HINT_S and now - self.note_t > NOTE_S:
+                self._hint("Left, close to your face", now)
         elif self.step == "done" and now - self.since >= DONE_S:
             self._rounds(now)
         return 0.0
@@ -532,7 +561,12 @@ class Guide:
             per_cm = max(math.dist(shoulder, elbow) / 28, math.dist(elbow, hand) / 25)
             scale = self.arm.follow.scale if self.arm.follow is not None else 1.0
             target = hand[0], min(470, round(hand[1] + max(0.0, high - LOW + 0.005) * 100 / scale * per_cm))
+        if self.page is None:
+            self.page_t = None
+        elif self.page_t is None or self.page_t[0] != self.page:
+            self.page_t = self.page, now
         self.view = SimpleNamespace(
+            page_age=0.0 if self.page_t is None else now - self.page_t[1], got=self.got is not None and self.step in FEEL,
             step=self.step, progress=progress, seconds=self.held, t=now, hand=hand, elbow=elbow, shoulder=shoulder,
             target=target, stats=dict(self.stats), fingers=None if digits is None else list(digits),
             message=self.note if self.practising and now - self.note_t < NOTE_S else None,

@@ -23,7 +23,9 @@ NEAR = 0.01                                # closer than this to a limit is show
 ORANGE, DARK, GREY, BLACK, BOARD = (40, 115, 245), (92, 84, 78), (165, 160, 154), (74, 68, 64), (70, 62, 56)
 TABLE, GRID, SHADOW = (205, 205, 200), (188, 188, 182), (150, 150, 146)
 
-EYE, LOOK, ZOOM = np.array((0.50, -1.00, 0.62)), np.array((0.17, 0.0, 0.085)), 780
+# From behind and above, like the films of the tutorial: the operator's left is left here too. (Seen from the side until
+# 2026-12-25, the arm went left on the screen when hand and arm went right.)
+EYE, LOOK, ZOOM = np.array((-0.80, -0.10, 0.80)), np.array((0.15, 0.0, 0.09)), 760
 _f = (LOOK - EYE) / np.linalg.norm(LOOK - EYE)
 _r = np.cross(_f, (0, 0, 1.0))
 _r /= np.linalg.norm(_r)

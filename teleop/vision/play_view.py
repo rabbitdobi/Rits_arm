@@ -6,7 +6,8 @@ import math
 import cv2
 import numpy as np
 
-from play_feel import draw_feel_camera, draw_feel_card
+from play_feel import draw_feel_camera
+from play_film import AGAIN, STEPS as FILMED, draw_practice
 from play_rounds import BUTTONS, draw_button, draw_round_card
 
 # ---------------------------------------------------------------------------
@@ -594,8 +595,8 @@ ROUND_STEPS = ("home", "reset", "next", "go", "judge", "result", "final", "cheer
 
 
 def _draw_guide_panel(out, g, ui, step, progress, seconds, t, message):
-    if step in FEEL_STEPS:
-        draw_feel_card(out, g, ui, step, progress, t, message)
+    if step in FILMED:
+        draw_practice(out, g, ui, step, progress, seconds, message)
         return
     if step in ROUND_STEPS:
         draw_round_card(out, g, ui, step, t)
@@ -893,6 +894,8 @@ def buttons(g):
     now = {**BAR_BUTTONS, **({"t": SKIP} if _skips(g) else {}), **BUTTONS.get(step, {})}
     if _get(g, "may_change", False) is True:
         now["a"] = TRACKING
+    if step == "done":
+        now["n"] = AGAIN
     if step == "stopped":
         now["G"] = RESUME                     # beside the small one in the bar
     return now
