@@ -217,6 +217,8 @@ class Guide:
         elif key == "n" and self.practising and self.step == "done":
             self.misses, self.try_t = 0, None
             self._go("lower", now)
+        elif key == "h":
+            self._free(now)
         elif key == "t":
             if self.practising:
                 self._rounds(now)
@@ -225,6 +227,22 @@ class Guide:
             elif self.results:
                 self._record(dict(round=len(self.results), level=None, undone=self.results.pop()), now)
                 self.shown = None
+
+    def _free(self, now):
+        """The arm is stuck or limited: free it and bring it back, without leaving the program (2026-12-25 16:29: Q was
+        the only way, in the middle of somebody's rounds). A running round does not count and is done again; the
+        rounds before it stay. The practice goes on after a new V sign."""
+        if self.arm.fault is not None:
+            return
+        if self.hand.log is not None:
+            self.hand.log(dict(kind="freed", t=round(now, 3), step=self.step, blocked=dict(self.arm.blocked) or None))
+        if self.round is not None and self.round["end"] is None:
+            self._end_round(None, now)
+        if self.practising:
+            self.started = False
+        self.arm.pause("freed with H")
+        self.let_go = True
+        self.arm.free()
 
     def may_change(self):
         """The way of following changes only while the arm waits at its start, never within a practice or round."""

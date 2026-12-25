@@ -46,7 +46,10 @@ def _warning(live):
     if getattr(live, "tired", False):
         return "Shoulder motor needs a rest: lower the arm"
     if live.blocked:
-        return "Guard: motor " + ", ".join(f"{m}" for m in live.blocked)
+        return "The robot cannot turn freely. Press H" if 1 in live.blocked else (
+            "Guard: motor " + ", ".join(f"{m}" for m in live.blocked) + ". Press H if it is stuck")
+    if live.state == "WAIT" and live.reason == "could not reach the start pose":
+        return "The robot is not at its start. Press H"
     return None
 
 

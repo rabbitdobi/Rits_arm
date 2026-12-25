@@ -851,6 +851,106 @@ class FreshStartTests(GuideRig):
         self.assertEqual(self.arm.state, "WAIT")
 
 
+
+class StuckTests(GuideRig):
+    """2026-12-25 16:29: locked beyond the bowl in round 2, and the only way out was to end the program."""
+    def lock(self, turned=560):
+        """The base stands over there and is not allowed back, as in the lab."""
+        a = self.arm
+        self.r.state[1] = a.goal[1] = START[1] + turned
+        a.present = dict(self.r.state)
+        a.blocked[1], a.floor[1] = self.r.state[1] - 22, self.r.state[1]
+
+    def rounds(self, *levels):
+        self.key("t")
+        for level in levels:
+            self.show(OPEN, seconds=5)
+            self.key("p")
+            self.start()
+            self.key(str(level))
+        self.show(OPEN, seconds=6)
+
+    def home(self):
+        self.show(OPEN, seconds=6)
+        self.assertEqual((self.arm.state, self.arm.reason, self.arm.blocked), ("WAIT", "at the start pose", {}))
+        self.assertAlmostEqual(self.r.state[1], START[1], delta=5)
+
+    def test_in_a_round_it_comes_back_and_only_this_round_is_done_again(self):
+        self.rounds(2)
+        self.key("p")
+        self.start()
+        self.lock()
+        self.key("h")
+        self.home()
+        self.assertEqual((self.guide.results, self.guide.step, self.guide.name), ([2], "reset", "Tester"))
+        entry = [e for e in self.log if e["kind"] == "trial"][-1]
+        self.assertEqual((entry["round"], entry["level"]), (2, None))
+        self.assertEqual([e["blocked"] for e in self.log if e["kind"] == "freed"], [{1: START[1] + 538}])
+        self.key("p")
+        self.start()
+        self.assertEqual(self.guide.step, "go")
+        self.key("1")
+        self.assertEqual(self.guide.results, [2, 1])
+
+    def test_between_rounds_and_with_the_mouse(self):
+        from play_view import buttons
+        self.rounds(2)
+        self.lock()
+        x, y, w, h = buttons(self.guide.view)["h"]
+        self.both.click(x + w // 2, y + h // 2)
+        self.show(OPEN, key=self.both.typed(255))
+        self.home()
+        self.assertEqual(self.guide.results, [2])
+
+    def test_while_the_result_is_asked_for(self):
+        self.rounds(2)
+        self.key("p")
+        self.start()
+        self.lock()
+        self.key("e")
+        self.key("h")
+        self.home()
+        self.assertEqual(self.guide.step, "judge")
+        self.key("0")
+        self.assertEqual(self.guide.results, [2, 0])
+
+    def test_in_the_practice_a_new_sign_is_needed(self):
+        self.start()
+        self.lock()
+        self.key("h")
+        self.home()
+        self.show(OPEN, seconds=4)
+        self.assertEqual(self.arm.state, "WAIT")
+        self.assertTrue(self.guide.practising)
+        self.start()
+
+    def test_after_a_stop_it_waits_for_g(self):
+        self.start()
+        self.lock()
+        self.key("s")
+        self.key("h")
+        self.show(OPEN, seconds=3)
+        self.assertEqual((self.arm.state, self.r.state[1]), ("STOPPED", START[1] + 560))
+        self.key("g")
+        self.home()
+
+    def test_when_nothing_is_wrong(self):
+        self.rounds(2)
+        self.key("h")
+        self.home()
+        self.assertEqual(self.guide.results, [2])
+
+    def test_the_window_says_so(self):
+        from play_window import _warning
+        self.start()
+        self.assertIsNone(_warning(self.both))
+        self.lock()
+        self.assertIn("Press H", _warning(self.both))
+        self.arm.blocked.clear()
+        self.arm._set("WAIT", "could not reach the start pose")
+        self.assertIn("Press H", _warning(self.both))
+
+
 class FilmingTests(GuideRig):
     """Nobody is on the video before they agreed to it: it is black, and keeps running so that nothing piles up."""
     def test_the_video_is_black_until_the_consent(self):

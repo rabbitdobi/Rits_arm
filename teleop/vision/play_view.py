@@ -29,8 +29,9 @@ ROB_IMG_H = 440
 BAR_X, BAR_Y, BAR_W, BAR_H = 20, 518, 1584, 72
 
 # Buttons for the mouse: the key each one stands for, and its place
-BAR_BUTTONS = {"s": (34, 528, 180, 52), "g": (230, 528, 158, 52), "r": (402, 528, 194, 52), "q": (610, 528, 116, 52)}
-SKIP = (746, 528, 220, 52)                 # key T, during the practice
+BAR_BUTTONS = {"s": (34, 528, 180, 52), "g": (230, 528, 158, 52), "r": (402, 528, 194, 52), "q": (610, 528, 116, 52),
+               "h": (740, 528, 172, 52)}
+SKIP = (926, 528, 200, 52)                 # key T, during the practice
 TRACKING = (ROB_X + 16, 424, ROB_W - 32, 60)        # key A, while the arm waits at its start
 RESUME = (GUIDE_CX - 200, GUIDE_Y + 396, 400, 68)      # key G, after a stop
 
@@ -932,7 +933,8 @@ def _draw_bottom_bar(out, g, ui, fault):
 
     # What the staff must know (g.warn)
     warn = _ascii(_get(g, "warn", None))
-    x, w = 746, 570
+    draw_button(out, ui, BAR_BUTTONS["h"], "Free arm", "H", style="main" if warn and "Press H" in warn else "quiet")
+    x, w = 926, 490
     if _skips(g):
         draw_button(out, ui, SKIP, "Skip practice", "T", style="quiet")
         x, w = SKIP[0] + SKIP[2] + 14, w - SKIP[2] - 14

@@ -135,7 +135,12 @@ RECOVER_REACH_M = 0.02    # from outside two limits at once the palm may go this
 # second (2026-12-24 20:49) and could not go there again for the rest of the run. The table is known from the
 # model, so what stopped them is forgotten once they have been away from it for a while; if it is still there it
 # is found again.
+# The base too. On 2026-12-25 it met the bowl at +19 deg at the end of a round (14:48) and was kept from going
+# further than +17 for the rest of the run, also for the next two people: they could not get over the bowl. What
+# stopped it low is forgotten at once when the hand is FORGET_UP_M higher: over the rim the way is free.
 FORGET_S, FORGET_COUNTS = 3.0, int(5 * 4096 / 360)
+FORGET_UP_M = 0.04
+FORGET_DEG_S = 45.0       # the base gets its room back this fast: the arm must not swing off with the sponge
 STALL_RESEND_S = 0.5      # a blocked motor still at the obstacle gets its goal sent again
 SHOULDER_DOWN_DEG = 15.0  # optional max shoulder travel downward from the start (--shoulder-down-deg)
 # The upper arm meets the board at ID 002 ~817-825 counts (bench 2026-12-16 and 12-18). The
@@ -722,6 +727,8 @@ class MirrorControl:
         self.stall_counts = min(STALL_COUNTS, int(1.5 * self.max_step))
         self.blocked = {}               # motor -> position where it was found stuck
         self.block_left = {}            # motor -> since when it is away from there
+        self.block_height = None        # how high the hand was when the base was found stuck
+        self.widened = None             # when the base last got some of its room back; None: nothing to give back
         self.lift = None                # shoulder too heavy to go higher: dict(at, cap)
         self.volts = None               # lowest motor voltage in the last reading
         self.volt_low = 0               # readings in a row below VOLT_HOLD
@@ -820,11 +827,15 @@ class MirrorControl:
             self.homing.pop(0)                      # a limit keeps it from a point on the way, or from the last degrees
             self.home_seen = None, 0.0
             low = self.model.points(self.present or self.goal)["palm"][1] < HOME_CLEAR_M
+            if not low:
+                self._forget_base()
             if self.homing and low and abs(self.home[1] - self.goal[1]) > HOME_TURN:
                 self.homing, self.home_until = [dict(self.home)], -math.inf    # it cannot rise: do not sweep the bowl
         while self.homing and all(abs(self.homing[0][m] - self.goal[m]) <= (0 if len(self.homing) == 1 else 20)
                                   for m in self.goal):
             self.homing.pop(0)
+            if self.model.points(self.present or self.goal)["palm"][1] >= HOME_CLEAR_M:
+                self._forget_base()                 # up over the bowl: nothing found lower down keeps it from turning
         if self.homing and self.clock() < self.home_until:
             return self.homing[0]
         there = not self.homing
@@ -970,7 +981,10 @@ class MirrorControl:
                     value = self.zero[n] + wrap(value - self.zero[n])
                 if value is not None and self.zero.get(n) is None:
                     self.zero[n] = value  # first time this angle is seen: it starts here
-                self.filters[n].reset(value)
+                # The palm needs a direction. Not seen now is not "as at the start": on 2026-12-25 16:29 the base
+                # swept back from +57 deg through the bowl. It keeps the last one, and a far reading must repeat.
+                if value is not None or n != "base" or self.follow is None:
+                    self.filters[n].reset(value)
             self.resync = True
             if self.follow is not None:
                 self.follow.lost()
@@ -1046,15 +1060,47 @@ class MirrorControl:
             if self.fault:
                 return
 
-    def _forget_blocks(self, now):
+    def free(self):
+        """Key H (guide.py): forget what stopped a motor, rise and go back to the start pose. Also when it stands where
+        it cannot get away from. After S it still waits for G. A fault stays one."""
+        if self.fault is not None:
+            return
+        self._forget_base()
         for m in (3, 4):
+            if m in self.blocked:
+                self.floor[m], self.ceiling[m] = -(1 << 31), 1 << 31
+                del self.blocked[m]
+                self.block_left.pop(m, None)
+        self.stall.clear()
+        self.go_home()
+
+    def _forget_base(self):
+        if 1 in self.blocked:
+            del self.blocked[1]
+            self.block_left.pop(1, None)
+            self.widened = self.clock()
+
+    def _forget_blocks(self, now):
+        if self.widened is not None:
+            more = int(FORGET_DEG_S * min(.2, max(0.0, now - self.widened)) * 4096 / 360)
+            self.floor[1], self.ceiling[1], self.widened = self.floor[1] - more, self.ceiling[1] + more, now
+            if self.floor[1] <= self.limits[1][0] and self.ceiling[1] >= self.limits[1][1]:
+                self.widened = None
+        for m in (1, 3, 4):
             if self.follow is None or m not in self.blocked:
                 self.block_left.pop(m, None)
-            elif abs(self.present[m] - self.blocked[m]) < FORGET_COUNTS:
+                continue
+            over = (m == 1 and self.block_height is not None
+                    and self.model.height(self.present) > self.block_height + FORGET_UP_M)
+            if not over and abs(self.present[m] - self.blocked[m]) < FORGET_COUNTS:
                 self.block_left.pop(m, None)
-            elif now - self.block_left.setdefault(m, now) >= FORGET_S:
-                self.floor[m], self.ceiling[m] = -(1 << 31), 1 << 31      # as at the start; only 2 has a floor
-                del self.blocked[m], self.block_left[m]
+            elif over or now - self.block_left.setdefault(m, now) >= FORGET_S:
+                if m == 1:
+                    self.widened = now
+                else:
+                    self.floor[m], self.ceiling[m] = -(1 << 31), 1 << 31      # as at the start; only 2 has a floor
+                del self.blocked[m]
+                self.block_left.pop(m, None)
 
     def _track_effort(self, now):
         current = ((self.telemetry or {}).get(2) or {}).get("current_ma")
@@ -1368,6 +1414,9 @@ class MirrorControl:
         else:
             self.ceiling[m] = min(self.ceiling[m], here - STALL_BACKOFF)
         self.blocked[m] = here
+        if m == 1:
+            self.widened = None
+            self.block_height = self.model.height(self.present) if self.model is not None else None
         self.stall.pop(m, None)
         pose = dict(self.goal)
         pose[m] = max(self.floor[m], min(self.ceiling[m], here))

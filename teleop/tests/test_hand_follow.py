@@ -880,14 +880,120 @@ class LoadedElbowTests(FollowRig):
 
     def test_the_shoulder_and_joint_by_joint_stay_as_they_were(self):
         r = self.rig()
-        r.c.present, r.c.blocked = {m: v + 500 for m, v in r.state.items()}, {2: r.state[2], 1: r.state[1]}
+        r.c.present, r.c.blocked = {m: v + 500 for m, v in r.state.items()}, {2: r.state[2]}
         for t in (0, 5, 10):
             r.c._forget_blocks(t)
-        self.assertEqual(set(r.c.blocked), {1, 2})
-        r.c.follow, r.c.blocked = None, {3: 0}
+        self.assertEqual(set(r.c.blocked), {2})
+        r.c.follow, r.c.blocked = None, {3: 0, 1: 0}
         for t in (0, 5, 10):
             r.c._forget_blocks(t)
-        self.assertIn(3, r.c.blocked)
+        self.assertEqual(set(r.c.blocked), {1, 3})
+
+
+class BaseAtTheBowlTests(FollowRig):
+    """2026-12-25 14:48: the base met the bowl once and could not turn past it for the rest of the run."""
+    def stuck(self):
+        r = self.rig()
+        c = r.c
+        c.present, c.goal[1] = dict(r.state), r.state[1] + 66
+        at = r.state[1]
+        c._retreat(1, r.t)
+        self.assertEqual((c.blocked[1], c._bounds(1)[1]), (at, at - 22))
+        return r, c, at
+
+    def test_forgotten_once_the_base_is_elsewhere(self):
+        r, c, at = self.stuck()
+        for i in range(120):                                   # still there: it stays known
+            c.present[1] = at - 25
+            c._forget_blocks(r.t + i * .066)
+        self.assertIn(1, c.blocked)
+        c.present[1] = at - 200                                # as on the way back to the start
+        c._forget_blocks(r.t + 10)
+        c._forget_blocks(r.t + 12)
+        self.assertIn(1, c.blocked)
+        c._forget_blocks(r.t + 13.1)
+        self.assertEqual(c.blocked, {})
+        self.freed(c, r.t + 13.1, at)
+
+    def freed(self, c, t, at):
+        """The room comes back within a second, but not all at once."""
+        rooms = []
+        for i in range(1, 120):
+            c._forget_blocks(t + i * .066)
+            rooms.append(c._bounds(1)[1])
+        self.assertLess(max(b - a for a, b in zip([at - 22] + rooms, rooms)), 40)
+        self.assertGreater(rooms[15], at + 400)
+        self.assertIsNone(c.widened)
+
+    def test_forgotten_at_once_when_the_hand_goes_over_the_rim(self):
+        r, c, at = self.stuck()
+        high = {**r.state, **c.model.pose_for(.29, palm(r.state)[2] + .03, 0)}
+        c.present = {**high, 1: at - 22}
+        c._forget_blocks(r.t + .1)
+        self.assertIn(1, c.blocked)                            # not high enough yet
+        c.present = {**r.state, **c.model.pose_for(.29, palm(r.state)[2] + .08, 0), 1: at - 22}
+        c._forget_blocks(r.t + .2)
+        self.assertEqual(c.blocked, {})
+        self.freed(c, r.t + .2, at)
+
+    def test_going_home_gets_past_it(self):
+        """2026-12-25 16:29: found stuck beyond the bowl, it could not come back: "could not reach the start pose"."""
+        r = self.rig()
+        r.run([moved_to(side=.2 * min(1, i / 25), up=.10 * min(1, i / 10)) for i in range(60)], dt=.066)
+        c, at = r.c, r.state[1]
+        self.assertGreater(at, START[1] + 300)
+        c.present, c.goal[1] = dict(r.state), at - 100
+        c._retreat(1, r.t)
+        self.assertEqual(c._bounds(1)[0], at + 22)
+        c.go_home()
+        while c.state == "HOME":
+            r.run([moved_to()], dt=.066)
+        self.assertEqual((c.reason, c.blocked), ("at the start pose", {}))
+        self.assertAlmostEqual(r.state[1], START[1], delta=5)
+
+    def test_still_in_the_way_is_found_again(self):
+        r, c, at = self.stuck()
+        c.present[1] = at - 200
+        c._forget_blocks(r.t + 10)
+        c._forget_blocks(r.t + 13.1)
+        c.present, c.goal[1] = {**r.state, 1: at}, at + 66
+        c._retreat(1, r.t + 14)
+        self.assertEqual((c.blocked[1], c._bounds(1)[1]), (at, at - 22))
+
+
+
+class DirectionNotSeenTests(FollowRig):
+    """2026-12-25 16:29: seen again without a direction, the arm swept back from the bowl as if the hand were at the start."""
+    def after_a_loss(self, *bases):
+        r = self.rig()
+        r.run([moved_to(side=.2 * min(1, i / 25), up=.10) for i in range(60)], dt=.066)
+        at, real, frame = r.state[1], r.c.place, moved_to(side=.2, up=.10)
+        r.c.place = lambda *_: None
+        r.run([frame] * 20, dt=.066)
+        self.assertEqual(r.c.state, "WAIT")
+        for base in bases:
+            r.c.place = lambda f, now: {**real(f, now), "base": base if base != "seen" else real(f, now)["base"]}
+            r.run([frame], dt=.066)
+        return r, at
+
+    def test_the_last_direction_stays(self):
+        r, at = self.after_a_loss(*[None] * 40)
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertAlmostEqual(r.state[1], at, delta=25)
+
+    def test_one_far_reading_does_not_count(self):
+        r, at = self.after_a_loss(*[None] * 25, 153.8, *[None] * 25)
+        self.assertEqual(r.c.state, "LIVE")
+        self.assertAlmostEqual(r.state[1], at, delta=25)
+
+    def test_it_follows_again_once_seen(self):
+        back = [moved_to(side=.2 - .2 * min(1, i / 25), up=.10) for i in range(70)]
+        r, at = self.after_a_loss(*[None] * 25, *["seen"] * 25)
+        r.run(back, dt=.066)
+        never_lost = self.rig()
+        never_lost.run([moved_to(side=.2 * min(1, i / 25), up=.10) for i in range(60)] + back, dt=.066)
+        self.assertLess(r.state[1], at - 400)
+        self.assertAlmostEqual(r.state[1], never_lost.state[1], delta=25)
 
 
 class ReviewTests(FollowRig):
